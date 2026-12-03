@@ -17,12 +17,14 @@
 /**
  * What the debugging handler takes from its surroundings apart from the
  * executor: a clock, VS Code's focused stack frame, the window's CMSIS job
- * tracker, its owned serial port, the workspace folders, the active target's
+ * tracker, its owned serial port, the workspace folders, the active solution
+ * (for `get_session_status`), the active target's
  * cbuild-run file (for `flash` and `cmsis_action`), where `flash` looks for
  * pyOCD and which probe it selects, where the hints after a failed J-Link
  * task or GDB server start look its program up, what `cmsis_action
- * install_pack` asks, the CMSIS Solution extension behind `cmsis_query`, and
- * who holds a GDB port a launch is about to use.
+ * install_pack` asks, the CMSIS Solution extension behind `cmsis_query`,
+ * who holds a GDB port a launch is about to use, the window's GDB port
+ * reservations, and what VS Code does after a failed pre-launch task.
  *
  * The default reads VS Code at the moment of each call, never at load time,
  * so the transport harness can swap parts of its `vscode` stub between
@@ -37,12 +39,13 @@ import { CmsisJobTracker, windowJobTracker } from '../cmsisJobTracker';
 import { SOLUTION_EXTENSION_ID } from '../core/bootstrapState';
 import { fileExists } from '../core/flashController';
 import { findGdbPortHolder, type GdbPortHolder, type PortStart } from '../core/gdbPortGuard';
-import { GdbPortReservations, type GdbPortReservation } from '../core/gdbPortReservations';
+import { GdbPortReservations, type GdbPortReservation, type PendingGdbStart } from '../core/gdbPortReservations';
 import { SerialController, serialController } from '../core/serialController';
-import { activeCbuildRunFile } from '../utils/solutionQueries';
+import { activeCbuildRunFile, activeSolutionAnswer, activeTargetAnswer } from '../utils/solutionQueries';
+import type { ActiveTargetAnswer } from '../utils/solutionQueries';
 import { PackInstallHost, VSCODE_PACK_INSTALL_HOST } from './installPack';
+import type { SolutionFileAnswer } from '../core/solutionAnswers';
 import type { SolutionExtensionHandle } from '../core/solutionApi';
-import type { CatalogFetch } from '../core/webCatalog';
 
 /** An installed extension, as the pyOCD lookup of `flash` needs it. */
 export interface InstalledExtension {
@@ -68,6 +71,8 @@ export interface ToolEnvironment {
     isFile?(file: string): boolean;
     /** The names in a folder; none when it cannot be read. */
     listDir?(folder: string): readonly string[];
+    /** How long `pyocd --version` may take, usually and on a first start after an install; 5 s and 60 s when absent. */
+    pyocdStartMs?: { usual: number; first: number };
 }
 
 export interface HandlerHost {
@@ -87,6 +92,25 @@ export interface HandlerHost {
     workspaceFolders(): readonly vscode.WorkspaceFolder[];
     /** `vscode.workspace.findFiles`; without `maxResults`, every match. */
     findFiles(include: string, exclude: string, maxResults?: number): Thenable<vscode.Uri[]>;
+    /**
+     * The csolution the CMSIS Solution extension has active in this window
+     * (`getSolutionFile`), or that it has none; undefined when the extension
+     * is not active, lacks the command, fails or does not answer within 3 s.
+     * `get_session_status` names it (#124).
+     */
+    activeSolution(): Promise<SolutionFileAnswer | undefined>;
+    /**
+     * The active target set of that solution and, where CMSIS Solution lists them, the declared ones (#141), for
+     * `get_session_status`; undefined without an answer. Absent: the status names no target.
+     */
+    activeTarget?(): Promise<ActiveTargetAnswer | undefined>;
+    /**
+     * The csolution this window last published in the registry (`cmsis=` of
+     * the window listing), which the window coordinator asks the extension
+     * for at each publish and every 20 s; undefined without a coordinator.
+     * `get_session_status` names it when `activeSolution` is not back in time.
+     */
+    knownSolutionFile(): string | undefined;
     /**
      * The `cbuild-run.yml` of the CMSIS Solution extension's active target
      * (`getCbuildRunFile`); undefined when the extension is not active, lacks
@@ -117,8 +141,6 @@ export interface HandlerHost {
     packInstall(): PackInstallHost;
     /** The CMSIS Solution extension, for its public API (`cmsis_query`, `create_solution`); undefined when it is not installed. */
     solutionExtension(): SolutionExtensionHandle | undefined;
-    /** `fetch` for Arm's web catalog: which pack each of two web examples alike comes from (`cmsis_query`, `webCatalog.ts`). */
-    webCatalogFetch: CatalogFetch;
     /**
      * Who holds a local GDB port that a launch or a CMSIS Run is about to use:
      * another window's session or CMSIS Run task, as its registry entry says,
@@ -127,11 +149,52 @@ export interface HandlerHost {
      * other window; the window's `DebuggingHandler` is given the registry.
      */
     gdbPortHolder(port: number): Promise<GdbPortHolder | undefined>;
-    /** Atomically reserve a port across windows before probing it or starting its server. */
-    reserveGdbPort(port: number, start: PortStart, group?: string): GdbPortReservation;
+    /**
+     * Atomically reserve a port across windows before probing it or starting
+     * its server; with `takeOver`, take over this window's own pending
+     * reservation of it (`GdbPortReservations.acquire`).
+     */
+    reserveGdbPort(port: number, start: PortStart, group?: string, takeOver?: boolean): GdbPortReservation;
+    /** This window's starts whose GDB port reservations no session or task has taken over yet, oldest first. */
+    pendingGdbStarts(): readonly PendingGdbStart[];
+    /**
+     * The setting `debug.onTaskErrors`, as VS Code reads it after a failed
+     * pre-launch task: `prompt` (the default), `debugAnyway`, `showErrors`
+     * or `abort`.
+     */
+    debugTaskErrors(): string;
+    /**
+     * CMSIS Solution's setting `cmsis-csolution.downloadPacks` (on by default): its build commands pass cbuild
+     * `--packs` with it, and so does a build this extension starts through its API. Absent: on.
+     */
+    downloadMissingPacks?(): boolean;
 }
 
 let defaultPortReservations: GdbPortReservations | undefined;
+
+/**
+ * The CMSIS Solution extension of this VS Code, as the API seam takes it
+ * (`src/core/solutionApi.ts`); undefined when it is not installed. Whether
+ * it is active and what it exports are read at each use: activation changes
+ * both.
+ */
+export function installedSolutionExtension(): SolutionExtensionHandle | undefined {
+    const found = vscode.extensions.getExtension(SOLUTION_EXTENSION_ID);
+    if (!found) {
+        return undefined;
+    }
+    const version: unknown = (found.packageJSON as { version?: unknown } | undefined)?.version;
+    return {
+        get isActive(): boolean {
+            return found.isActive;
+        },
+        get exports(): unknown {
+            return found.exports;
+        },
+        version: typeof version === 'string' ? version : undefined,
+        activate: () => found.activate(),
+    };
+}
 
 /** The key under `terminal.integrated.env` per platform. */
 const TERMINAL_ENV_KEY: Partial<Record<NodeJS.Platform, string>> = { win32: 'windows', darwin: 'osx', linux: 'linux' };
@@ -154,6 +217,10 @@ export const VSCODE_HOST: HandlerHost = {
     ownedSerial: () => serialController,
     workspaceFolders: () => vscode.workspace.workspaceFolders ?? [],
     findFiles: (include, exclude, maxResults) => vscode.workspace.findFiles(include, exclude, maxResults),
+    activeSolution: () => activeSolutionAnswer(),
+    activeTarget: () => activeTargetAnswer(),
+    // The window's DebuggingHandler is given the coordinator's answer.
+    knownSolutionFile: () => undefined,
     activeCbuildRunFile: () => activeCbuildRunFile(),
     toolEnvironment: () => ({
         extension: (id) => {
@@ -193,28 +260,26 @@ export const VSCODE_HOST: HandlerHost = {
     },
     openFolder:(folder, newWindow) => vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(folder), { forceNewWindow: newWindow }),
     packInstall: () => VSCODE_PACK_INSTALL_HOST,
-    solutionExtension: () => {
-        const found = vscode.extensions.getExtension(SOLUTION_EXTENSION_ID);
-        if (!found) {
-            return undefined;
-        }
-        const version: unknown = (found.packageJSON as { version?: unknown } | undefined)?.version;
-        // Read at each use: activation changes both.
-        return {
-            get isActive(): boolean {
-                return found.isActive;
-            },
-            get exports(): unknown {
-                return found.exports;
-            },
-            version: typeof version === 'string' ? version : undefined,
-            activate: () => found.activate(),
-        };
-    },
-    webCatalogFetch: (url, init) => fetch(url, init),
+    solutionExtension: () => installedSolutionExtension(),
     gdbPortHolder: (port) => findGdbPortHolder(port, []),
-    reserveGdbPort: (port, start, group) => {
+    reserveGdbPort: (port, start, group, takeOver) => {
         defaultPortReservations ??= new GdbPortReservations();
-        return defaultPortReservations.acquire(port, start, vscode.workspace.name ?? '(no workspace)', group);
+        return defaultPortReservations.acquire(port, start, vscode.workspace.name ?? '(no workspace)', group, takeOver);
+    },
+    pendingGdbStarts: () => defaultPortReservations?.pending() ?? [],
+    debugTaskErrors: () => {
+        try {
+            const value: unknown = vscode.workspace.getConfiguration('debug').get('onTaskErrors');
+            return typeof value === 'string' ? value : 'prompt';
+        } catch {
+            return 'prompt';
+        }
+    },
+    downloadMissingPacks: () => {
+        try {
+            return vscode.workspace.getConfiguration('cmsis-csolution').get<boolean>('downloadPacks', true) !== false;
+        } catch {
+            return true;
+        }
     },
 };

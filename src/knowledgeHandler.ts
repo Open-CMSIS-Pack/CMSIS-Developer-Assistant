@@ -18,7 +18,7 @@
  * One method per knowledge tool, each returning the text the agent sees and
  * the same content as data: `knowledge_search` (summaries, filtered by the
  * active project), `knowledge_get` (one unit, whole) and `knowledge_expand`
- * (one hop in the graph). Experimental: the core index ships with the
+ * (one hop in the graph). Always on: the core index ships with the
  * extension (`resources/knowledge/core.db`, pinned by `core.lock.json`),
  * `knowledge.indexPath` replaces it, packs and the workspace add their own;
  * see docs/architecture/knowledge.md and docs/proposals/knowledge-base.md.
@@ -33,7 +33,7 @@ import {
     contextEntities, DEFAULT_RESULTS, isIncomplete, knownMessages, ProjectFacts, searchKnowledge, SearchHit, tokensOf,
 } from './core/knowledge/search';
 import { discoverIndexes, PackFolder } from './core/knowledge/packIndexes';
-import { KnowledgeNode, KnowledgeReader, KnowledgeSet, Neighbour } from './core/knowledge/store';
+import { KnowledgeNode, KnowledgeReader, KnowledgeSet, Neighbour, readRank } from './core/knowledge/store';
 import type { PackDocsLog } from './core/packDocs/host';
 import { JsonObject, JsonValue, ToolError, ToolText } from './core/toolResult';
 import { runTool } from './core/toolRun';
@@ -85,6 +85,8 @@ export interface KnowledgeExpandArgs {
 const TIMEOUT_NOTE = 'Call again.';
 /** Neighbours one `knowledge_expand` lists; a pack entity has thousands. */
 const MAX_NEIGHBOURS = 40;
+/** Characters of a read link's quote that a line shows; the longest quote of the core index has 297. */
+const QUOTE_CHARS = 300;
 /** Hits a search of the knowledge browser returns at most. */
 const BROWSE_RESULTS = 80;
 /** Frontmatter fields `knowledge_get` shows above the body, in this order. */
@@ -108,10 +110,24 @@ function hitLines(hit: SearchHit, position: number): string[] {
     return [`${position}. ${hit.id} · ${marks.join(' · ')}`, `   ${hit.title}`, ...(hit.summary && hit.summary !== hit.title ? [`   ${hit.summary}`] : [])];
 }
 
+/** A quote on one line and of a bounded length: a place in a text can run over several lines. */
+function quoteLine(where: string, quote: string): string {
+    const flat = quote.replace(/\s+/g, ' ').trim();
+    return `\n      ${where}: "${flat.length > QUOTE_CHARS ? `${flat.slice(0, QUOTE_CHARS)}…` : flat}"`;
+}
+
+/** One relation as a line; under it the neighbour's summary and, when the neighbour carries them, the quotes of a read link. */
 function neighbourLine(neighbour: Neighbour): string {
     const arrow = neighbour.direction === 'out' ? `${neighbour.relation} →` : `← ${neighbour.relation}`;
     const what = [neighbour.type, neighbour.title].filter((part) => part && part !== neighbour.id).join(' · ');
-    return `  ${arrow} ${neighbour.id}${what ? ` · ${what}` : ''}${neighbour.summary ? `\n      ${neighbour.summary}` : ''}`;
+    return `  ${arrow} ${neighbour.id}${what ? ` · ${what}` : ''}${neighbour.summary ? `\n      ${neighbour.summary}` : ''}`
+        + (neighbour.quote?.here ? quoteLine('this text', neighbour.quote.here) : '')
+        + (neighbour.quote?.there ? quoteLine('its text', neighbour.quote.there) : '');
+}
+
+/** `applies_to 20, about 89`: the relations of a node with their counts. */
+function countsText(counts: readonly { relation: string; count: number }[]): string {
+    return counts.map((entry) => `${entry.relation} ${entry.count}`).join(', ');
 }
 
 export class KnowledgeHandler {
@@ -202,12 +218,19 @@ export class KnowledgeHandler {
                 lines.push('files (the text names them by path; knowledge_get with the id returns the file):',
                     ...files.map((file) => `  ${file.path} → ${file.id}`));
             }
+            // A section of a manual states no relation, so nothing above points on from it: its read links do.
+            const readLinks = node.kind === 'knowledge'
+                ? (await this.index()).relationCountsOf(node.id).filter((entry) => readRank(entry.relation) > 0) : [];
+            if (readLinks.length > 0) {
+                lines.push(`links read from the texts (knowledge_expand with the id lists them): ${countsText(readLinks)}`);
+            }
             // The body follows whole: a procedure is never clipped.
             const text = node.body ? `${lines.join('\n')}\n\n${node.body}` : lines.join('\n');
             const data: JsonObject = {
                 id: node.id, kind: node.kind, type: node.type, title: node.title, summary: node.summary,
                 ...(node.domain ? { domain: node.domain } : {}), meta: asJson(node.meta), tokens: tokensOf(node.body),
                 ...(files.length > 0 ? { files: asJson(files) } : {}),
+                ...(readLinks.length > 0 ? { readLinks: asJson(Object.fromEntries(readLinks.map((entry) => [entry.relation, entry.count]))) } : {}),
             };
             return { text, status: 'ok', data };
         });
@@ -217,18 +240,31 @@ export class KnowledgeHandler {
         return this.run('knowledge_expand', args, async () => {
             const node = await this.nodeOf('knowledge_expand', args.id);
             const relation = args.relation?.trim() || undefined;
-            const { neighbours, total } = (await this.index()).neighbours(node.id, relation, MAX_NEIGHBOURS);
+            const index = await this.index();
+            // The quotes of read links only for one relation: under every line of a mixed list they would double it.
+            const { neighbours, total } = index.neighbours(node.id, relation, MAX_NEIGHBOURS, relation !== undefined);
+            const cut = total > neighbours.length;
+            // What a cut list leaves out is only told by the counts: they name the relations to pass as `relation`.
+            const counts = cut && !relation ? index.relationCountsOf(node.id) : [];
             const lines = [`${node.id} · ${node.type} · ${node.title}`];
             if (total === 0) {
                 lines.push(relation ? `No ${relation} relation.` : 'No relations.');
             } else {
-                lines.push(`${total} relation${total === 1 ? '' : 's'}${relation ? ` of kind ${relation}` : ''}${total > neighbours.length ? `, the first ${neighbours.length} shown, knowledge units first` : ''}:`);
+                // A read link among the lines means that every stated relation is shown: they come first.
+                const order = !relation && neighbours.some((neighbour) => readRank(neighbour.relation) > 0)
+                    ? 'stated relations (knowledge units first) before links read from the texts' : 'knowledge units first';
+                lines.push(`${total} relation${total === 1 ? '' : 's'}${relation ? ` of kind ${relation}` : ''}`
+                    + `${counts.length > 0 ? ` (${countsText(counts)})` : ''}${cut ? `, the first ${neighbours.length} shown, ${order}` : ''}:`);
                 lines.push(...neighbours.map(neighbourLine));
-                if (total > neighbours.length) {
+                if (cut) {
                     lines.push(`${total - neighbours.length} more are not shown; pass relation to narrow.`);
                 }
             }
-            return { text: lines.join('\n'), status: 'ok', data: { id: node.id, total, neighbours: asJson(neighbours) } };
+            const data: JsonObject = {
+                id: node.id, total, neighbours: asJson(neighbours),
+                ...(counts.length > 0 ? { byRelation: asJson(Object.fromEntries(counts.map((entry) => [entry.relation, entry.count]))) } : {}),
+            };
+            return { text: lines.join('\n'), status: 'ok', data };
         });
     }
 
@@ -296,7 +332,23 @@ export class KnowledgeHandler {
         }
     }
 
-    /** Close the index file. */
+    /**
+     * The index files besides the workspaces' own: the base index and every
+     * pack's. A workspace index is built against them (relation targets,
+     * confirmed `applies_to` names). Never throws.
+     */
+    public async knownIndexFiles(): Promise<string[]> {
+        try {
+            const base = this.host.indexPath();
+            const packs = discoverIndexes(await this.host.packRoot(), [], await this.packFolders()).map((found) => found.file);
+            return [...(base === undefined ? [] : [base]), ...packs.filter((file) => file !== base)];
+        } catch (caught) {
+            this.host.log.debug(`knowledge: no known indexes: ${caught instanceof Error ? caught.message : String(caught)}`);
+            return [];
+        }
+    }
+
+    /** Close the index file; the next call opens it again. */
     public dispose(): void {
         this.open?.index.close();
         this.open = undefined;

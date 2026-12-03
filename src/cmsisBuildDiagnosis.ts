@@ -55,21 +55,68 @@
  *      date, and the failing translation unit fails again.
  *
  * Guards of the re-run: the setting `cmsis-developer-assistant.build.diagnosticRerun`
- * (window scope, read for every failure); no shell; a cap of 120 s; it
- * starts only while no other `cmsis-csolution.build` execution (build or
- * setup) is alive, and one that starts meanwhile kills it and everything it
- * started. A missing environment file or cbuild, or the setting off, is said
- * in the result, which then names `get_build_diagnostics`.
+ * (window scope, read for every failure); no shell; a limit of 30 min
+ * (`DIAGNOSTIC_RERUN_CAP_MS`), meant for a tool that hangs, not for a long
+ * build, which goes on as the job's follow-up; it starts only while no other
+ * build, rebuild or clean is alive, and one that starts meanwhile kills it
+ * and everything it started; `cmsis_action stop_build` stops it as well
+ * (`stopAll`), since it is no task. CMSIS Solution's own setup task
+ * (`cbuild setup …`, after loading a solution or a target switch) is no
+ * newer build (#138): the re-run waits until no setup is alive (at most
+ * `SETUP_WAIT_MS`), and a setup that starts while it runs stops it, after
+ * which it waits for that setup and runs again, so that the build still gets
+ * a verified result. A missing
+ * environment file or cbuild, or the setting off, is said in the result,
+ * which then names `get_build_diagnostics`.
+ *
+ * A stop ends what the report reads (#135). The kill leaves ninja a
+ * `FAILED:` step for the compiler it ended and cbuild an `error building`
+ * line: the stop's, not the build's. So the report takes the output that
+ * came before the stop and the log as long as it was then; after a stop at
+ * the limit or by stop_build the log is cut there too, with a line that says
+ * so, for `get_build_diagnostics`. A re-run cut off before any error line
+ * leaves a failed build without lines and a build that exited 0 not
+ * confirmed — never failed.
+ *
+ * One re-run at a time owns the log, the one file `get_build_diagnostics`
+ * reads. A newer re-run stops the older ones and waits until each has let
+ * go of it: its cbuild closed, or the kill's grace ran out (on POSIX the
+ * kill turns into SIGKILL within it). A superseded re-run reports at once,
+ * without reading, cutting or marking the log, and the newer one removes the
+ * log before its cbuild starts. A late write of the old cbuild then goes to
+ * the removed file (POSIX) or makes the removal fail, so that the newer
+ * re-run says it could not start (Windows) — never into the newer log.
  *
  * Assumed, not yet confirmed on a live installation (this was written
  * without hardware or network):
  *   - `cbuild … --skip-convert --log <file>` still runs cbuild2cmake, CMake
  *     and ninja, and the log carries the compiler's lines; the output cbuild
  *     prints is parsed as well, in case the log does not;
+ *   - cbuild alone writes its `--log` file, through the handle it opened at
+ *     its start, which the ownership of the log above rests on;
  *   - the environment of tools-environment.yml plus `CMSIS_PACK_ROOT`
  *     reproduces the extension's own build on macOS and Windows;
  *   - CMSIS Solution does not write build outputs from its csolution RPC
  *     while the re-run builds (only its build tasks are watched).
+ *
+ * None of the above runs for a build whose result CMSIS Solution captured
+ * (#140): a CMSIS Solution with `getBuildResult` in its API version 3 hands
+ * out cbuild's own exit code and the task's terminal output for a task
+ * execution. The runner asks for it when a build, rebuild or clean task
+ * starts, however it was started, and makes the job's diagnosis from it
+ * when the job settles: exit 0 is the success (`succeeded`), with the
+ * warnings of the output; another code is the failure, with the error lines
+ * of the output; no exit code (a build skipped as a duplicate of a queued
+ * one, or stopped) is never a success. The output of a build or rebuild
+ * is written, control sequences removed, to
+ * `<solutionDir>/out/cmsis-developer-assistant/build-<target set>.log`,
+ * which `get_build_diagnostics` reads; the solution and the target set are
+ * asked for together when the task starts, since the active ones can change
+ * while it runs, and a build never writes over the log of one that started
+ * after it. A result no job takes is let go a minute after it settled. A
+ * result that is refused, has another shape or has not settled
+ * `RESULT_FENCE_MS` after the task ended leaves the build to the stages
+ * above.
  *
  * Everything outside VS Code and the file system comes through a
  * `DiagnosisHost`; tests give it a fake spawn, a hand-moved clock and fixed
@@ -80,13 +127,15 @@ import * as vscode from 'vscode';
 import { spawn as spawnProcess } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import type { CmsisJobTracker, LiveExecution, TaskDefinitionLike, TrackerClock } from './cmsisJobTracker';
+import type { CmsisJobTracker, ExecutionLike, LiveExecution, TaskDefinitionLike, TrackerClock } from './cmsisJobTracker';
+import { SOLUTION_EXTENSION_ID } from './core/bootstrapState';
 import {
     BuildFailureReport,
     cbuildDiagnosticArgs,
     cbuildExecutable,
     DIAGNOSTIC_LOG_PATH,
     DIAGNOSTIC_RERUN_CAP_MS,
+    DIAGNOSTIC_RERUN_CAP_TEXT,
     diagnosticEnvironment,
     IDX_FRESHNESS_SLACK_MS,
     idxBuildFiles,
@@ -100,14 +149,30 @@ import {
     RerunSkip,
     rerunSkipText,
 } from './core/buildFailure';
+import { capturedResultOf, cleanBuildOutput, RESULT_FENCE_MS, resultLogHeader, resultLogPath } from './core/buildResult';
+import type { CapturedBuildResult } from './core/buildResult';
 import { parseCbuildRunOutputs, parseCbuildYml } from './core/buildInfo/artifacts';
 import { BuildLogSummary, parseBuildLog, readBuildLog } from './core/buildInfo/buildLog';
-import { renderBuildFailure } from './core/buildInfo/render';
-import { BUILD_TASK_KINDS, BuildCheck, BuildMessage, isBuildAction, Job, JobDiagnosis, JobExecution, MAX_BUILD_MESSAGES } from './core/cmsisTasks';
+import { renderBuildFailure, renderBuildWarnings } from './core/buildInfo/render';
+import {
+    BUILD_TASK_KINDS,
+    BuildCheck,
+    BuildMessage,
+    isBuildAction,
+    Job,
+    JobDiagnosis,
+    JobExecution,
+    MAX_BUILD_MESSAGES,
+    PENDING_RESULT,
+    SETUP_TASK_KINDS,
+    SETUP_WAIT_MS,
+} from './core/cmsisTasks';
 import { knownMessageLines } from './core/knowledge/knownMessageLookup';
 import { activeTargetSetOf, solutionFileOf } from './core/solutionAnswers';
+import { peekSolutionApi, settleWithin, v3Method } from './core/solutionApi';
 import { formatDuration } from './handler/jobText';
 import { logger } from './utils/logger';
+import { apiToolsEnvironment, solutionGetter, type SolutionGetter } from './utils/solutionQueries';
 import { withTimeout } from './utils/timeout';
 import { effectiveToolchainPackRoot } from './utils/toolchainPackRoot';
 
@@ -151,6 +216,8 @@ export interface DiagnosisHost {
     outputDirectorySetting(): string | undefined;
     /** `CMSIS_PACK_ROOT` as the CMSIS Solution extension resolves it. */
     packRoot(): Promise<string | undefined>;
+    /** The window's tools environment from CMSIS Solution's API version 3, for a solution without the file; absent or undefined: none. */
+    apiToolsEnvironment?(): Promise<string | undefined>;
     /** Where cbuild runs, as for the extension's own build: the first workspace folder. */
     workingDirectory(): string | undefined;
     /** The environment the re-run starts from. */
@@ -163,6 +230,11 @@ export interface DiagnosisHost {
     readonly clock: TrackerClock;
     /** Lines for the error messages the knowledge index knows; absent or empty without the knowledge tools. */
     knownMessageLines?(messages: readonly string[]): string[] | Promise<string[]>;
+    /**
+     * The result CMSIS Solution captured for a build task (`getBuildResult` of its API version 3, #140), read by
+     * `capturedResultOf`; absent or undefined when it offers none, and the build is then checked as before.
+     */
+    buildResult?(execution: ExecutionLike): PromiseLike<unknown> | undefined;
 }
 
 /** A build result names at most this many units of the knowledge index. */
@@ -171,17 +243,63 @@ const MAX_KNOWN_MESSAGE_LINES = 3;
 const KILL_GRACE_MS = 5_000;
 /** What is kept of cbuild's own output, the end of it, for when the log is missing or short. */
 const OUTPUT_TAIL_BYTES = 256 * 1024;
+/** What is read of a stopped re-run's log, the end of what it had at the stop, as `readBuildLog` reads a log. */
+const LOG_READ_BYTES = 16 * 1024 * 1024;
 /** How long a CMSIS Solution query may take. */
 const QUERY_MS = 5_000;
+/** A re-run stopped by a setup task that starts while it runs is started again at most this often (#138). */
+const MAX_SETUP_RESTARTS = 3;
 /** At most this many cleans keep the images they found at their start, waiting for their end. */
 const MAX_CLEAN_SNAPSHOTS = 8;
+/** At most this many started builds keep the result asked for them, waiting for their end. */
+const MAX_CAPTURED_RESULTS = 16;
+/**
+ * A result whose task ended this long ago and that no job took is let go, by a timer of its own (no later build has
+ * to start for it): holding it keeps the output alive in CMSIS Solution.
+ */
+const UNCLAIMED_RESULT_MS = 60_000;
+/** What a build without an exit code in its captured result is told (#140). */
+const NO_EXIT_CODE = 'CMSIS Solution recorded no exit code of cbuild for it: the build was skipped as a duplicate of one already queued, or stopped.';
 /** Definition fields that must not hold a variable the re-run cannot resolve (`solution` and `active` are resolved). */
 const LITERAL_FIELDS = ['generator', 'intermediateDirectory', 'outputDirectory', 'cmakeTarget', 'toolchain'];
+
+/**
+ * Why a re-run was stopped before cbuild ended by itself: its limit,
+ * `cmsis_action stop_build`, a newer build or re-run, CMSIS Solution's setup
+ * task (after which it runs again, #138), the end of the extension.
+ */
+type StopReason = 'cap' | 'request' | 'superseded' | 'setup' | 'disposed';
+
+/** A stop: why it came, and how many bytes the log had then. */
+interface RerunStop {
+    reason: StopReason;
+    logBytes: number;
+}
 
 /** How a re-run ended, as the runner sees it. */
 type RunResult =
     | { kind: 'spawn-failed'; error: string }
-    | { kind: 'ended'; exitCode: number | null; stoppedAtCap: boolean; superseded: boolean; output: string };
+    | {
+        kind: 'ended';
+        /** cbuild's exit code; null when it was stopped. */
+        exitCode: number | null;
+        /** The end of what cbuild printed; after a stop, of what it printed before the stop. */
+        output: string;
+        stop?: RerunStop;
+    };
+
+/**
+ * A stop after which the re-run still owns the log; a superseded re-run never
+ * touches it again (#135), and one stopped for a setup starts it afresh (#138).
+ */
+type OwnStop = Exclude<StopReason, 'superseded' | 'setup'>;
+
+/** Why a stop came, as the line it leaves in the log says it. */
+const STOP_CAUSES: Readonly<Record<OwnStop, string>> = {
+    cap: `at its ${DIAGNOSTIC_RERUN_CAP_TEXT} limit`,
+    request: 'by cmsis_action stop_build',
+    disposed: 'because the extension shut down',
+};
 
 /** What a clean was to remove: the images of its target that existed when it started; none known when the definition does not say. */
 export interface CleanSnapshot {
@@ -190,19 +308,44 @@ export interface CleanSnapshot {
     target?: string;
 }
 
-/** A re-run in progress, as `dispose` and the build-start watch stop it. */
-interface RunningRerun {
-    stop(reason: 'cap' | 'superseded' | 'disposed'): void;
+/** Where a build's captured output goes: the solution's folder and the target set, as they were when its task started. */
+interface ResultPlace {
+    solution: string;
+    solutionDir: string;
+    target?: string;
 }
 
-/** The last `limit` bytes of a stream of text. */
+/** The result asked for a build when its task started (#140): settled either way, never rejected. */
+interface CapturedEntry {
+    result: Promise<{ value: unknown } | { refused: string }>;
+    place: Promise<ResultPlace | undefined>;
+    /** Cancels the timer that lets go of a settled result no job took; unset while the task runs. */
+    cancelExpiry?: () => void;
+}
+
+/** A re-run in progress, as `dispose` and the build-start watch stop it. */
+interface RunningRerun {
+    stop(reason: StopReason): void;
+}
+
+/** The counts when a build ended: a build start or a stop_build counted after them supersedes or stops its re-run. */
+interface RerunMarks {
+    buildStarts: number;
+    stopRequests: number;
+}
+
+/** The last `limit` bytes of a stream of text, up to `close`. */
 class OutputTail {
     private chunks: string[] = [];
     private size = 0;
+    private closed = false;
 
     constructor(private readonly limit: number) {}
 
     add(chunk: unknown): void {
+        if (this.closed) {
+            return;
+        }
         const text = typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
         this.chunks.push(text);
         this.size += text.length;
@@ -213,6 +356,11 @@ class OutputTail {
 
     text(): string {
         return this.chunks.join('');
+    }
+
+    /** Keep no more: what comes after is the stop's, not the build's. */
+    close(): void {
+        this.closed = true;
     }
 }
 
@@ -226,6 +374,65 @@ function isFile(candidate: string): boolean {
 
 function messageOf(caught: unknown): string {
     return caught instanceof Error ? caught.message : String(caught);
+}
+
+/** The size of a file in bytes; 0 when it is not there. */
+function sizeOf(file: string): number {
+    try {
+        return fs.statSync(file).size;
+    } catch {
+        return 0;
+    }
+}
+
+/** The text of the first `bytes` bytes of `file`, the last `LOG_READ_BYTES` of them at most; empty when it cannot be read. */
+function readHead(file: string, bytes: number): string {
+    let fd: number | undefined;
+    try {
+        fd = fs.openSync(file, 'r');
+        const start = Math.max(0, bytes - LOG_READ_BYTES);
+        const buffer = Buffer.alloc(bytes - start);
+        const read = fs.readSync(fd, buffer, 0, buffer.length, start);
+        return buffer.toString('utf8', 0, read);
+    } catch {
+        return '';
+    } finally {
+        if (fd !== undefined) {
+            try {
+                fs.closeSync(fd);
+            } catch {
+                // Read already, or never opened.
+            }
+        }
+    }
+}
+
+/**
+ * The log of a re-run stopped at its limit, by stop_build or as the
+ * extension shuts down, as it was when the stop came; undefined when it was
+ * empty or missing then. Only a re-run that still owns the log calls it: a
+ * superseded one leaves the log to the newer re-run. What cbuild wrote after
+ * the stop is the stop's doing — ninja's `FAILED:` for the compiler it
+ * ended, `ninja: build stopped`, cbuild's `error building` — so it is cut
+ * from the file too, and a line says where and why, so that
+ * `get_build_diagnostics` does not read it as the build's (#135). The cut is
+ * best effort; the report never reads past the stop either way.
+ */
+function logBeforeStop(logFile: string, logBytes: number, reason: OwnStop): BuildLogSummary | undefined {
+    if (!isFile(logFile)) {
+        return undefined;
+    }
+    const kept = Math.min(logBytes, sizeOf(logFile));
+    const head = readHead(logFile, kept);
+    try {
+        fs.truncateSync(logFile, kept);
+        const newline = head.length > 0 && !head.endsWith('\n') ? '\n' : '';
+        fs.appendFileSync(logFile, `${newline}[cmsis-developer-assistant] This diagnostic re-run was stopped here ${STOP_CAUSES[reason]}, `
+            + 'before cbuild finished; what ninja and cbuild printed because of the stop is left out.\n');
+    } catch (caught) {
+        logger.debug('Build diagnosis: the log of the stopped re-run could not be cut', caught);
+    }
+    return head.length > 0 ? parseBuildLog(head, logFile) : undefined;
 }
 
 /** A string field of the definition that holds a VS Code variable (`${command:…}`). */
@@ -367,12 +574,41 @@ function checked(check: BuildCheck, text: string, note?: string): JobDiagnosis {
     };
 }
 
+/** A diagnosis that found nothing to say: for a job whose captured result could not be used and that has no other check. */
+const NOTHING_FOUND: JobDiagnosis = Object.freeze({ state: 'done', source: 'none', errors: [], warnings: [], errorCount: 0, warningCount: 0, text: '' });
+
+/** The log of the target set of `place`, in its solution's folder. */
+function resultLogFile(place: ResultPlace): string {
+    return path.join(place.solutionDir, ...resultLogPath(place.target).split('/'));
+}
+
+/**
+ * Write a build's captured output, already cleaned, where `get_build_diagnostics` finds it (#140); the file's
+ * path, or undefined when it could not be written.
+ */
+function writeResultLog(place: ResultPlace, taskName: string, exitCode: number, text: string): string | undefined {
+    const file = resultLogFile(place);
+    try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, `${resultLogHeader(taskName, exitCode)}${text}`);
+        return file;
+    } catch (caught) {
+        logger.warn(`Build result: the captured output could not be written to ${file}`, caught);
+        return undefined;
+    }
+}
+
 /** The job's diagnosis from a report: the structured lists, the counts and the text the result shows. */
 export function diagnosisOf(report: BuildFailureReport, solutionDir: string | undefined): JobDiagnosis {
     const warnings = [...report.warnings, ...report.csolutionWarnings];
     let note = report.skipped;
     if (report.source === 'rerun') {
         note = 'a re-run recompiles only what failed, so its warnings are those of the files it recompiled';
+        const stopped = report.rerun?.stopped;
+        if (stopped) {
+            const how = stopped === 'cap' ? `was cut off at its ${DIAGNOSTIC_RERUN_CAP_TEXT} limit` : 'was stopped by cmsis_action stop_build';
+            note = `the re-run ${how}, so its lines are only those it printed before the stop; ${note}`;
+        }
     }
     return {
         state: 'done',
@@ -389,17 +625,39 @@ export function diagnosisOf(report: BuildFailureReport, solutionDir: string | un
 
 /**
  * Collects the error lines of failed build jobs and hands them to the
- * tracker. One re-run at a time per failure; `dispose` kills those still
- * going.
+ * tracker. One re-run at a time, which owns the log: the newest stops the
+ * older ones and starts once they have let go of it; `dispose` kills those
+ * still going.
  */
 export class BuildDiagnosisRunner {
     private readonly running = new Set<RunningRerun>();
-    /** The images each clean found at its start, by execution key. */
-    private readonly cleanSnapshots = new Map<number, CleanSnapshot>();
+    /** The images each clean found at its start, by execution key; read at once, or as soon as CMSIS Solution named the solution. */
+    private readonly cleanSnapshots = new Map<number, Promise<CleanSnapshot>>();
     /** When each image of a build or rebuild was written last, as its start found them, by execution key. */
     private readonly buildSnapshots = new Map<number, ImageStamps>();
+    /** The result CMSIS Solution captures for each build task that started, by execution key (#140). */
+    private readonly captured = new Map<number, CapturedEntry>();
+    /** The execution key of the build whose captured output each log file holds: an older build never replaces a newer one's. */
+    private readonly logOwners = new Map<string, number>();
+    /** Settles when the re-run that holds the log lets go of it; the next one waits for it (#135). */
+    private logTurn: Promise<void> = Promise.resolve();
+    /** Re-runs that asked for the log so far: one whose number is not the last was superseded by a newer one. */
+    private turns = 0;
+    /** Build-type executions started so far: one that starts while a re-run waits for the log supersedes it. */
+    private buildStarts = 0;
+    /** `cmsis_action stop_build` requests so far: one that comes while a re-run waits for the log stops it. */
+    private stopRequests = 0;
+    /** Re-runs waiting for a setup task to end, woken by what may end their wait: a build start, a newer re-run, stop_build, disposal. */
+    private readonly nudges = new Set<() => void>();
+    private disposed = false;
+    private readonly disposal: Promise<void>;
+    private signalDisposal: () => void = () => undefined;
 
-    constructor(private readonly tracker: CmsisJobTracker, private readonly host: DiagnosisHost) {}
+    constructor(private readonly tracker: CmsisJobTracker, private readonly host: DiagnosisHost) {
+        this.disposal = new Promise<void>((resolve) => {
+            this.signalDisposal = resolve;
+        });
+    }
 
     /**
      * An `onDidFinishJob` listener: a build or rebuild that failed with an
@@ -409,6 +667,8 @@ export class BuildDiagnosisRunner {
      */
     onFinished(job: Job): void {
         const decided = job.executions.find((execution) => execution.key === job.decidedBy);
+        // Holding the promise keeps the output alive in CMSIS Solution: let go of it here, used or not.
+        const entry = decided ? this.release(decided.key) : undefined;
         if (!isBuildAction(job.action) || !decided || decided.exitCode === undefined) {
             return;
         }
@@ -416,22 +676,204 @@ export class BuildDiagnosisRunner {
         this.cleanSnapshots.delete(decided.key);
         const before = this.buildSnapshots.get(decided.key);
         this.buildSnapshots.delete(decided.key);
-        if (job.state === 'failed' && decided.exitCode !== 0) {
-            this.tracker.completeWith(job.id, this.diagnose(decided).then((diagnosis) => this.withKnownMessages(diagnosis)));
-        } else if (job.state === 'ok' && decided.exitCode === 0 && job.action === 'clean') {
-            this.tracker.completeWith(job.id, Promise.resolve(this.checkClean(snapshot)));
-        } else if (job.state === 'ok' && decided.exitCode === 0 && this.tracker.definitionOf(decided.key)?.clean !== true) {
-            this.tracker.completeWith(job.id, this.check(decided, before).then((diagnosis) => this.withKnownMessages(diagnosis)));
+        if (entry && (job.state === 'ok' || job.state === 'failed')) {
+            this.tracker.completeWith(job.id, this.fromResult(job, decided, entry, snapshot, before), PENDING_RESULT);
+            return;
         }
+        const work = this.withoutResult(job, decided, snapshot, before);
+        if (work) {
+            this.tracker.completeWith(job.id, work);
+        }
+    }
+
+    /**
+     * The work for a job without a captured result: the diagnosis of a failed build or rebuild, the check of one
+     * that exited 0, the check of what a clean that exited 0 removed. Undefined when there is nothing to find out.
+     */
+    private withoutResult(job: Job, decided: JobExecution, snapshot: Promise<CleanSnapshot> | undefined, before: ImageStamps | undefined): Promise<JobDiagnosis> | undefined {
+        if (job.state === 'failed' && decided.exitCode !== 0) {
+            return this.diagnose(decided).then((diagnosis) => this.withKnownMessages(diagnosis));
+        }
+        if (job.state === 'ok' && decided.exitCode === 0 && job.action === 'clean') {
+            return Promise.resolve(snapshot).then((images) => this.checkClean(images));
+        }
+        if (job.state === 'ok' && decided.exitCode === 0 && this.tracker.definitionOf(decided.key)?.clean !== true) {
+            return this.check(decided, before).then((diagnosis) => this.withKnownMessages(diagnosis));
+        }
+        return undefined;
+    }
+
+    /**
+     * The diagnosis of a build from the result CMSIS Solution captured for it (#140); never rejects. A result
+     * that was refused, is none or does not settle within `RESULT_FENCE_MS` leaves the build to `withoutResult`.
+     */
+    private async fromResult(
+        job: Job,
+        decided: JobExecution,
+        entry: CapturedEntry,
+        snapshot: Promise<CleanSnapshot> | undefined,
+        before: ImageStamps | undefined,
+    ): Promise<JobDiagnosis> {
+        let result: CapturedBuildResult | undefined;
+        let why = `it had not settled ${formatDuration(RESULT_FENCE_MS)} after the task ended`;
+        try {
+            const settled = await settleWithin(entry.result, RESULT_FENCE_MS, this.host.clock);
+            if (settled && 'refused' in settled.value) {
+                why = settled.value.refused;
+            } else if (settled) {
+                result = capturedResultOf((settled.value as { value: unknown }).value);
+                why = 'it has another shape than { exitCode, output }';
+            }
+        } catch (caught) {
+            why = messageOf(caught);
+        }
+        if (!result) {
+            logger.info(`Build result: CMSIS Solution's captured result of '${decided.name}' is not used (${why}); the build is checked as before`);
+            return await (this.withoutResult(job, decided, snapshot, before) ?? Promise.resolve(NOTHING_FOUND));
+        }
+        try {
+            return await this.withKnownMessages(await this.diagnosisOfResult(job, decided, result, entry, snapshot));
+        } catch (caught) {
+            logger.warn('Build result: reading the captured result failed', caught);
+            return await (this.withoutResult(job, decided, snapshot, before) ?? Promise.resolve(NOTHING_FOUND));
+        }
+    }
+
+    /** What a captured result says about its build: see the module comment. */
+    private async diagnosisOfResult(
+        job: Job,
+        decided: JobExecution,
+        result: CapturedBuildResult,
+        entry: CapturedEntry,
+        snapshot: Promise<CleanSnapshot> | undefined,
+    ): Promise<JobDiagnosis> {
+        if (result.exitCode === undefined) {
+            return checked('unverified', NO_EXIT_CODE);
+        }
+        const exitCode = result.exitCode;
+        const cleans = job.action === 'clean' || this.tracker.definitionOf(decided.key)?.clean === true;
+        if (cleans && exitCode === 0) {
+            return this.checkClean(await snapshot, true);
+        }
+        const place = await entry.place;
+        const text = cleanBuildOutput(result.output);
+        // A clean keeps the log of the build before it; so does a build whose place is not known.
+        const logFile = cleans || !place ? undefined : this.writeLog(place, decided, exitCode, text);
+        const summary = parseBuildLog(text, logFile ?? 'build output');
+        const { errors, warnings } = messagesFromLog(summary);
+        if (exitCode === 0) {
+            return {
+                state: 'done', check: 'succeeded', source: 'build',
+                errors, warnings, errorCount: summary.errors, warningCount: summary.warnings, ...(logFile ? { logFile } : {}),
+                text: renderBuildWarnings({ errors, warnings, errorCount: summary.errors, warningCount: summary.warnings, logFile }, { root: place?.solutionDir }),
+            };
+        }
+        const diagnosis = diagnosisOf({
+            source: 'build', errors, warnings, errorCount: summary.errors, warningCount: summary.warnings,
+            failedSteps: summary.failedSteps, csolutionWarnings: [], ...(logFile ? { logFile } : {}),
+            build: { exitCode, ...(summary.status ? { status: summary.status } : {}) },
+        }, place?.solutionDir);
+        // The task closed with 0 although cbuild did not: the job is a failed one.
+        return job.state === 'ok' ? { ...diagnosis, check: 'failed' } : diagnosis;
+    }
+
+    /**
+     * Ask CMSIS Solution for the result of a build task that starts (#140), and note where its output goes: the
+     * solution and the target set of now. Nothing is noted on a host without `getBuildResult`.
+     */
+    private noteResult(execution: LiveExecution): void {
+        let pending: PromiseLike<unknown> | undefined;
+        try {
+            pending = this.host.buildResult?.(execution.execution);
+        } catch (caught) {
+            pending = Promise.reject(caught);
+        }
+        if (pending === undefined) {
+            return;
+        }
+        const result = Promise.resolve(pending).then(
+            (value: unknown) => ({ value }),
+            (caught: unknown) => ({ refused: `CMSIS Solution refused it: ${messageOf(caught)}` }),
+        );
+        const place = this.placeOf(this.tracker.definitionOf(execution.key) ?? {}).catch(() => undefined);
+        const entry: CapturedEntry = { result, place };
+        // A task that decided no job (a second build beside a job's own) leaves its result unclaimed: it is let
+        // go a while after it settled, whether or not another build starts.
+        void result.then(() => {
+            if (this.captured.get(execution.key) !== entry) {
+                return;
+            }
+            entry.cancelExpiry = this.host.clock.startTimer(UNCLAIMED_RESULT_MS, () => {
+                if (this.captured.get(execution.key) === entry) {
+                    this.captured.delete(execution.key);
+                }
+            });
+        });
+        this.captured.set(execution.key, entry);
+        for (const old of [...this.captured.keys()]) {
+            if (this.captured.size <= MAX_CAPTURED_RESULTS) {
+                break;
+            }
+            this.release(old);
+        }
+    }
+
+    /** Take the result held for an execution out of the map, with the timer that would have let go of it. */
+    private release(key: number): CapturedEntry | undefined {
+        const entry = this.captured.get(key);
+        entry?.cancelExpiry?.();
+        this.captured.delete(key);
+        return entry;
+    }
+
+    /**
+     * Write a build's captured output to its target set's log, unless a build that started later already wrote
+     * there: a result or a place that came late must not put an older build's output over a newer one's.
+     * Execution keys rise with each start. The file's path, or undefined when nothing was written.
+     */
+    private writeLog(place: ResultPlace, decided: JobExecution, exitCode: number, text: string): string | undefined {
+        const file = resultLogFile(place);
+        const owner = this.logOwners.get(file);
+        if (owner !== undefined && owner > decided.key) {
+            logger.info(`Build result: the output of '${decided.name}' is not written to ${file}, which holds the output of a build started after it`);
+            return undefined;
+        }
+        const written = writeResultLog(place, decided.name, exitCode, text);
+        if (written) {
+            this.logOwners.set(file, decided.key);
+        }
+        return written;
+    }
+
+    /** The solution's folder and the target set a starting build runs for: its definition's, else the active ones. */
+    private async placeOf(definition: TaskDefinitionLike): Promise<ResultPlace | undefined> {
+        const named = this.buildFiles(definition);
+        // Both are asked now, in the tick of the task's start: a target asked only after the solution answered
+        // would be the one of a switch that came in between.
+        const [solution, target] = await Promise.all([
+            named?.solution ?? this.solutionOf(definition, this.host.workingDirectory()),
+            named?.target ?? this.host.activeTarget(),
+        ]);
+        if (!solution) {
+            return undefined;
+        }
+        return { solution, solutionDir: path.dirname(solution), ...(target ? { target } : {}) };
     }
 
     /**
      * An `onDidStartExecution` listener: a clean notes the images of its
      * target that exist now, before cbuild gets to them, for `checkClean`; a
      * build or rebuild notes when each image was written last, so that its
-     * check counts only an image written since.
+     * check counts only an image written since. Every build-type start is
+     * counted, for the re-runs that wait for the log.
      */
     onStarted(execution: LiveExecution): void {
+        // CMSIS Solution's setup is no newer build: a re-run waits for it instead (#138).
+        if (BUILD_TASK_KINDS.has(execution.kind) && !SETUP_TASK_KINDS.has(execution.kind)) {
+            this.buildStarts++;
+            this.nudge();
+            this.noteResult(execution);
+        }
         if (execution.kind === 'build' || execution.kind === 'rebuild') {
             this.noteImageStamps(execution.key);
             return;
@@ -439,12 +881,7 @@ export class BuildDiagnosisRunner {
         if (execution.kind !== 'clean') {
             return;
         }
-        try {
-            this.cleanSnapshots.set(execution.key, this.imagesNow(this.tracker.definitionOf(execution.key) ?? {}));
-        } catch (caught) {
-            logger.debug('Build check: the images before a clean could not be read', caught);
-            this.cleanSnapshots.set(execution.key, {});
-        }
+        this.cleanSnapshots.set(execution.key, this.imagesAtStart(this.tracker.definitionOf(execution.key) ?? {}));
         for (const key of this.cleanSnapshots.keys()) {
             if (this.cleanSnapshots.size <= MAX_CLEAN_SNAPSHOTS) {
                 break;
@@ -504,10 +941,40 @@ export class BuildDiagnosisRunner {
     }
 
     /**
-     * The check of a clean that exited 0: are the images that were there when
-     * it started gone? CMSIS Solution reports exit 0 for a failed clean too.
+     * The images a starting clean finds; never rejects. Read at once when the task's definition names the
+     * solution. One that names none — a clean started through CMSIS Solution's API — is asked for the active
+     * solution and target set first, which answers before cbuild gets to the images.
      */
-    checkClean(snapshot: CleanSnapshot | undefined): JobDiagnosis {
+    private imagesAtStart(definition: TaskDefinitionLike): Promise<CleanSnapshot> {
+        const unknown = (caught: unknown): CleanSnapshot => {
+            logger.debug('Build check: the images before a clean could not be read', caught);
+            return {};
+        };
+        try {
+            if (this.buildFiles(definition)) {
+                return Promise.resolve(this.imagesNow(definition));
+            }
+        } catch (caught) {
+            return Promise.resolve(unknown(caught));
+        }
+        return this.placeOf(definition).then((place): CleanSnapshot => {
+            if (!place) {
+                return {};
+            }
+            const setting = this.host.outputDirectorySetting();
+            const images = expectedImages(place.solution, setting ? path.join(place.solutionDir, setting) : undefined, place.target)
+                .filter((file) => mtimeOf(file) !== undefined);
+            return { images, solutionDir: place.solutionDir, ...(place.target ? { target: place.target } : {}) };
+        }).catch(unknown);
+    }
+
+    /**
+     * The check of a clean that exited 0: are the images that were there when
+     * it started gone? CMSIS Solution reports exit 0 for a failed clean too;
+     * `trusted` says the exit code is cbuild's own, and an image left is then
+     * only named.
+     */
+    checkClean(snapshot: CleanSnapshot | undefined, trusted = false): JobDiagnosis {
         const images = snapshot?.images;
         if (!images) {
             return checked('cleaned', 'Which images were there before the clean is not known, so their removal was not checked.');
@@ -518,6 +985,10 @@ export class BuildDiagnosisRunner {
         }
         const more = (list: readonly string[]): string => (list.length > 1 ? ` (and ${list.length - 1} more)` : '');
         const left = images.filter((file) => mtimeOf(file) !== undefined);
+        if (left.length > 0 && trusted) {
+            // The exit code is cbuild's own (#140): the clean ran, whatever it left.
+            return checked('cleaned', `cbuild exited 0, and ${shown(left[0], solutionDir)}${more(left)} is still there.`);
+        }
         if (left.length > 0) {
             return checked('unverified', `${shown(left[0], solutionDir)}${more(left)} is still there, and CMSIS Solution reports exit 0 `
                 + 'for a failed clean too, so this clean may have failed.');
@@ -541,8 +1012,9 @@ export class BuildDiagnosisRunner {
 
     /** The check of the build `decided` ran, which exited 0; never rejects. */
     async check(decided: JobExecution, before?: ImageStamps): Promise<JobDiagnosis> {
+        const marks = this.marks();
         try {
-            return await this.checkResult(decided, before);
+            return await this.checkResult(decided, before, marks);
         } catch (caught) {
             logger.warn('Build check: looking at the result failed', caught);
             return checked('unverified', `Exit 0 is not confirmed: checking the result failed (${messageOf(caught)}).`);
@@ -551,22 +1023,49 @@ export class BuildDiagnosisRunner {
 
     /** The diagnosis of the build `decided` ran; never rejects. */
     async diagnose(decided: JobExecution): Promise<JobDiagnosis> {
+        const marks = this.marks();
         try {
-            return await this.collect(decided);
+            return await this.collect(decided, marks);
         } catch (caught) {
             logger.warn('Build diagnosis: collecting the error lines failed', caught);
             return diagnosisOf(withoutLines({ kind: 'spawn-failed', error: messageOf(caught) }, []), undefined);
         }
     }
 
+    /** The counts now, taken as a build ends, before anything its re-run waits for. */
+    private marks(): RerunMarks {
+        return { buildStarts: this.buildStarts, stopRequests: this.stopRequests };
+    }
+
+    /**
+     * `cmsis_action stop_build`: stop the re-runs that are going, which keep
+     * what they printed before the stop, and those waiting for the log, which
+     * then do not start. The diagnostic re-run is no task, so stopping tasks
+     * does not reach it.
+     */
+    stopAll(): void {
+        this.stopRequests++;
+        this.nudge();
+        for (const rerun of [...this.running]) {
+            rerun.stop('request');
+        }
+    }
+
     dispose(): void {
+        this.disposed = true;
+        this.signalDisposal();
+        this.nudge();
         for (const rerun of [...this.running]) {
             rerun.stop('disposed');
         }
         this.cleanSnapshots.clear();
+        for (const key of [...this.captured.keys()]) {
+            this.release(key);
+        }
+        this.logOwners.clear();
     }
 
-    private async collect(decided: JobExecution): Promise<JobDiagnosis> {
+    private async collect(decided: JobExecution, marks: RerunMarks): Promise<JobDiagnosis> {
         const definition: TaskDefinitionLike = this.tracker.definitionOf(decided.key) ?? {};
         if (definition.clean === true) {
             return diagnosisOf(withoutLines({ kind: 'clean' }, []), undefined);
@@ -589,7 +1088,7 @@ export class BuildDiagnosisRunner {
             }, solutionDir);
         }
         const csolutionWarnings = index?.messages.warnings ?? [];
-        const report = await this.rerun(definition, decided, { solution, output, cwd, index: index?.file }, csolutionWarnings);
+        const report = await this.rerun(definition, decided, { solution, output, cwd, index: index?.file }, csolutionWarnings, marks);
         return diagnosisOf(report, solutionDir);
     }
 
@@ -599,7 +1098,7 @@ export class BuildDiagnosisRunner {
      * diagnostic re-run decides: it fails where the build failed, and
      * succeeds at once when there was nothing to rebuild.
      */
-    private async checkResult(decided: JobExecution, before: ImageStamps | undefined): Promise<JobDiagnosis> {
+    private async checkResult(decided: JobExecution, before: ImageStamps | undefined, marks: RerunMarks): Promise<JobDiagnosis> {
         const definition: TaskDefinitionLike = this.tracker.definitionOf(decided.key) ?? {};
         const cwd = this.host.workingDirectory();
         const solution = await this.solutionOf(definition, cwd);
@@ -631,7 +1130,7 @@ export class BuildDiagnosisRunner {
         }
         const why = staleText(stale, decided.startedAt, solutionDir);
         const csolutionWarnings = index?.messages.warnings ?? [];
-        const report = await this.rerun(definition, decided, { solution, output, cwd, index: index?.file }, csolutionWarnings);
+        const report = await this.rerun(definition, decided, { solution, output, cwd, index: index?.file }, csolutionWarnings, marks);
         const rerun = report.rerun;
         if (report.source === 'none' || !rerun) {
             return checked('unverified', `${why}, and CMSIS Solution reports exit 0 for a failed build too, so this build may have failed. `
@@ -643,8 +1142,19 @@ export class BuildDiagnosisRunner {
         if (rerun.exitCode === 0) {
             return checked('up-to-date', `${why}; a check re-run of cbuild succeeded (exit 0), so the build is up to date.`);
         }
-        return checked('unverified', `${why}, and CMSIS Solution reports exit 0 for a failed build too, so this build may have failed. `
-            + `The check re-run of cbuild was stopped after ${DIAGNOSTIC_RERUN_CAP_MS / 1_000} s before it printed an error line.`);
+        const mayHaveFailed = `${why}, and CMSIS Solution reports exit 0 for a failed build too, so this build may have failed.`;
+        // Stopped before any error line: no verdict either way, and what the stop printed is none (#135).
+        if (rerun.stopped) {
+            const atLimit = rerun.stopped === 'cap';
+            const who = atLimit
+                ? `the CMSIS Developer Assistant stopped its re-run of cbuild at its ${DIAGNOSTIC_RERUN_CAP_TEXT} limit`
+                : 'cmsis_action stop_build stopped its re-run of cbuild';
+            return checked('unverified', `${mayHaveFailed} The check could not decide: ${who}, before cbuild finished, `
+                + 'and no compiler, linker or ninja error had appeared by then.',
+            atLimit ? `the check re-run of cbuild was cut off at its ${DIAGNOSTIC_RERUN_CAP_TEXT} limit` : 'the check re-run of cbuild was stopped by cmsis_action stop_build');
+        }
+        return checked('unverified', `${mayHaveFailed} The check could not decide: its re-run of cbuild ended without an exit code `
+            + 'before it printed an error line.');
     }
 
     /** The solution file: the definition's, resolved against the working directory, else the active one. */
@@ -658,12 +1168,18 @@ export class BuildDiagnosisRunner {
         return path.isAbsolute(named) || !cwd ? named : path.join(cwd, named);
     }
 
-    /** Stage B: the gates, the re-run, and the report of its log. */
+    /**
+     * Stage B: the gates, the re-run, and the report of its log. The re-run
+     * owns the log: it stops the older re-runs and waits until they have let
+     * go of it (#135), and it starts only if no build, newer re-run or
+     * `cmsis_action stop_build` came meanwhile.
+     */
     private async rerun(
         definition: TaskDefinitionLike,
         decided: JobExecution,
         where: { solution: string; output: string | undefined; cwd: string | undefined; index: string | undefined },
         csolutionWarnings: BuildMessage[],
+        marks: RerunMarks,
     ): Promise<BuildFailureReport> {
         const skipped = (skip: RerunSkip): BuildFailureReport => withoutLines(skip, csolutionWarnings, where.index);
         if (!this.host.rerunEnabled()) {
@@ -675,7 +1191,12 @@ export class BuildDiagnosisRunner {
         try {
             environmentText = fs.readFileSync(environmentFile, 'utf8');
         } catch {
-            return skipped({ kind: 'no-environment', file: '.cmsis/tools-environment.yml' });
+            // Without the file, the window's environment from CMSIS Solution's API version 3, when it answers.
+            const answered = await this.host.apiToolsEnvironment?.();
+            if (answered === undefined) {
+                return skipped({ kind: 'no-environment', file: '.cmsis/tools-environment.yml' });
+            }
+            environmentText = answered;
         }
         const tools = readToolsEnvironment(environmentText);
         const cbuild = cbuildExecutable(tools, this.host.platform);
@@ -694,52 +1215,151 @@ export class BuildDiagnosisRunner {
             }
             active = resolved;
         }
-        const other = this.otherBuild(decided.key);
-        if (other) {
-            return skipped({ kind: 'build-running', name: other.name });
-        }
 
-        const logFile = path.join(solutionDir, ...DIAGNOSTIC_LOG_PATH.split('/'));
-        fs.mkdirSync(path.dirname(logFile), { recursive: true });
-        fs.rmSync(logFile, { force: true });
-        const args = cbuildDiagnosticArgs(definition, {
-            solution: where.solution, active, output: where.output, logFile, skipConvert: where.index !== undefined,
+        const turn = ++this.turns;
+        for (const older of [...this.running]) {
+            older.stop('superseded');
+        }
+        this.nudge();
+        return this.inLogTurn(async () => {
+            const env = diagnosticEnvironment(this.host.baseEnvironment(), tools, await this.host.packRoot(), this.host.platform);
+            const logFile = path.join(solutionDir, ...DIAGNOSTIC_LOG_PATH.split('/'));
+            const waitUntil = this.host.clock.now() + SETUP_WAIT_MS;
+            let result: RunResult | undefined;
+            for (let attempt = 0; ; attempt++) {
+                // CMSIS Solution's setup task first (#138): a re-run beside it would build from files it rewrites.
+                const setup = await this.setupsEnded(turn, marks, waitUntil);
+                // Decided with no wait left before the spawn, once the older re-runs have let go of the log.
+                if (this.disposed) {
+                    return skipped({ kind: 'spawn-failed', error: 'the extension shut down' });
+                }
+                if (turn !== this.turns || this.buildStarts !== marks.buildStarts) {
+                    return skipped({ kind: 'superseded' });
+                }
+                if (this.stopRequests !== marks.stopRequests) {
+                    return skipped({ kind: 'stopped' });
+                }
+                if (setup !== undefined || attempt > MAX_SETUP_RESTARTS) {
+                    const name = setup ?? this.tracker.setupExecutions()[0]?.name ?? 'cbuild setup';
+                    return skipped({ kind: 'setup-running', name, waited: formatDuration(this.host.clock.now() - (waitUntil - SETUP_WAIT_MS)) });
+                }
+                const other = this.otherBuild(decided.key);
+                if (other) {
+                    return skipped({ kind: 'build-running', name: other.name });
+                }
+                fs.mkdirSync(path.dirname(logFile), { recursive: true });
+                fs.rmSync(logFile, { force: true });
+                const args = cbuildDiagnosticArgs(definition, {
+                    solution: where.solution, active, output: where.output, logFile, skipConvert: where.index !== undefined,
+                });
+                logger.info(`Build diagnosis: ${cbuild} ${args.join(' ')}`);
+                result = await this.run(cbuild, args, env, where.cwd ?? solutionDir, decided.key, logFile);
+                if (result.kind !== 'ended' || result.stop?.reason !== 'setup') {
+                    break;
+                }
+                logger.info('Build diagnosis: a CMSIS Solution setup task started during the re-run; it runs again once the setup ended');
+            }
+            if (result.kind === 'spawn-failed') {
+                return skipped({ kind: 'spawn-failed', error: result.error });
+            }
+            const stop = result.stop;
+            // Superseded, it lets go at once: the log is the newer re-run's, never read, cut or marked by this one (#135).
+            if (stop?.reason === 'superseded' || stop?.reason === 'setup') {
+                return skipped({ kind: 'superseded' });
+            }
+            // After any other stop, the log as it was then: what follows in it is the stop's.
+            const logged = stop ? logBeforeStop(logFile, stop.logBytes, stop.reason) : isFile(logFile) ? readBuildLog(logFile) : undefined;
+            const printed = parseBuildLog(result.output, 'cbuild output');
+            // The log is the record; cbuild's own output stands in when the log is missing or has no error.
+            const summary: BuildLogSummary = logged && (logged.errors > 0 || printed.errors === 0) ? logged : printed;
+            const { errors, warnings } = messagesFromLog(summary);
+            const cause = stop?.reason === 'cap' || stop?.reason === 'request' ? stop.reason : undefined;
+            const outcome: RerunOutcome = {
+                exitCode: result.exitCode, ...(cause ? { stopped: cause } : {}), ...(summary.status ? { status: summary.status } : {}),
+            };
+            return {
+                source: 'rerun', errors, warnings, errorCount: summary.errors, warningCount: summary.warnings,
+                failedSteps: summary.failedSteps, csolutionWarnings, ...(where.index ? { idxFile: where.index } : {}),
+                ...(logged ? { logFile } : {}), rerun: outcome,
+            };
         });
-        const env = diagnosticEnvironment(this.host.baseEnvironment(), tools, await this.host.packRoot(), this.host.platform);
-        logger.info(`Build diagnosis: ${cbuild} ${args.join(' ')}`);
-        const result = await this.run(cbuild, args, env, where.cwd ?? solutionDir, decided.key);
-        if (result.kind === 'spawn-failed') {
-            return skipped({ kind: 'spawn-failed', error: result.error });
-        }
-        if (result.superseded) {
-            return skipped({ kind: 'superseded' });
-        }
-        const logged = isFile(logFile) ? readBuildLog(logFile) : undefined;
-        const printed = parseBuildLog(result.output, 'cbuild output');
-        // The log is the record; cbuild's own output stands in when the log is missing or has no error.
-        const summary: BuildLogSummary = logged && (logged.errors > 0 || printed.errors === 0) ? logged : printed;
-        const { errors, warnings } = messagesFromLog(summary);
-        const outcome: RerunOutcome = { exitCode: result.exitCode, stoppedAtCap: result.stoppedAtCap, ...(summary.status ? { status: summary.status } : {}) };
-        return {
-            source: 'rerun', errors, warnings, errorCount: summary.errors, warningCount: summary.warnings,
-            failedSteps: summary.failedSteps, csolutionWarnings, ...(where.index ? { idxFile: where.index } : {}),
-            ...(logged ? { logFile } : {}), rerun: outcome,
-        };
     }
 
-    /** A build-type execution (build, rebuild, clean or setup) other than the failed one that is alive. */
+    /**
+     * Run `work` once the re-run before it has let go of the log; the next
+     * one waits until `work` has settled, however it ends. A re-run waiting
+     * when the extension shuts down goes on at once, only to skip.
+     */
+    private async inLogTurn<T>(work: () => Promise<T>): Promise<T> {
+        const previous = this.logTurn;
+        let release: () => void = () => undefined;
+        this.logTurn = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        try {
+            await Promise.race([previous, this.disposal]);
+            return await work();
+        } finally {
+            release();
+        }
+    }
+
+    /** A build, rebuild or clean other than the failed one that is alive; a setup is waited for instead (#138). */
     private otherBuild(ownKey: number): LiveExecution | undefined {
-        return this.tracker.liveExecutions().find((execution) => BUILD_TASK_KINDS.has(execution.kind) && execution.key !== ownKey);
+        return this.tracker.liveExecutions().find((execution) => BUILD_TASK_KINDS.has(execution.kind)
+            && !SETUP_TASK_KINDS.has(execution.kind) && execution.key !== ownKey);
     }
 
-    /** Run cbuild under the cap; a build-type task that starts meanwhile stops it. */
-    private run(command: string, args: string[], env: Record<string, string>, cwd: string, ownKey: number): Promise<RunResult> {
+    /**
+     * Wait until no CMSIS Solution setup task is alive (#138), or until
+     * something ends the wait: a build start, a newer re-run, stop_build or
+     * the end of the extension (the caller tells which). Undefined when no
+     * setup is alive any more or the wait was ended so; the name of the setup
+     * still running when `until` came.
+     */
+    private async setupsEnded(turn: number, marks: RerunMarks, until: number): Promise<string | undefined> {
+        for (;;) {
+            const setups = this.tracker.setupExecutions();
+            const interrupted = this.disposed || turn !== this.turns || this.buildStarts !== marks.buildStarts
+                || this.stopRequests !== marks.stopRequests;
+            if (setups.length === 0 || interrupted) {
+                return undefined;
+            }
+            const left = until - this.host.clock.now();
+            if (left <= 0) {
+                return setups[setups.length - 1].name;
+            }
+            logger.info(`Build diagnosis: the re-run waits for '${setups[setups.length - 1].name}' to end`);
+            let wake: () => void = () => undefined;
+            const nudged = new Promise<void>((resolve) => {
+                wake = resolve;
+            });
+            this.nudges.add(wake);
+            try {
+                await Promise.race([this.tracker.waitForEnd(setups.map((setup) => setup.execution), left), nudged]);
+            } finally {
+                this.nudges.delete(wake);
+            }
+        }
+    }
+
+    /** Wake the re-runs that wait for a setup task, so that they look again whether to go on. */
+    private nudge(): void {
+        for (const wake of [...this.nudges]) {
+            wake();
+        }
+    }
+
+    /**
+     * Run cbuild under the cap; a build-type task that starts meanwhile stops
+     * it. A stop notes how long `logFile` is at that moment and keeps no
+     * more output: what follows is the stop's.
+     */
+    private run(command: string, args: string[], env: Record<string, string>, cwd: string, ownKey: number, logFile: string): Promise<RunResult> {
         return new Promise((resolve) => {
             const output = new OutputTail(OUTPUT_TAIL_BYTES);
-            let stoppedAtCap = false;
-            let superseded = false;
+            let stopped: RerunStop | undefined;
             let settled = false;
-            let killed = false;
             let child: DiagnosticChild | undefined;
             let cancelCap: () => void = () => undefined;
             let cancelGrace: () => void = () => undefined;
@@ -756,16 +1376,16 @@ export class BuildDiagnosisRunner {
                 resolve(result);
             };
             const ended = (code: number | null): void => {
-                finish({ kind: 'ended', exitCode: killed ? null : code, stoppedAtCap, superseded, output: output.text() });
+                finish({ kind: 'ended', exitCode: stopped ? null : code, output: output.text(), ...(stopped ? { stop: stopped } : {}) });
             };
             const rerun: RunningRerun = {
                 stop: (reason) => {
-                    if (settled || killed || !child) {
+                    if (settled || stopped || !child) {
                         return;
                     }
-                    killed = true;
-                    stoppedAtCap = reason === 'cap';
-                    superseded = reason === 'superseded';
+                    // Before the kill: from here on ninja and cbuild print the stop itself, not the build.
+                    output.close();
+                    stopped = { reason, logBytes: sizeOf(logFile) };
                     logger.info(`Build diagnosis: stopping the re-run (${reason})`);
                     try {
                         this.host.killTree(child);
@@ -796,22 +1416,25 @@ export class BuildDiagnosisRunner {
             cancelCap = this.host.clock.startTimer(DIAGNOSTIC_RERUN_CAP_MS, () => rerun.stop('cap'));
             watch = this.tracker.onDidStartExecution((execution) => {
                 if (BUILD_TASK_KINDS.has(execution.kind) && execution.key !== ownKey) {
-                    rerun.stop('superseded');
+                    // A setup of CMSIS Solution is no newer build (#138): the re-run makes way for it and runs again after it.
+                    rerun.stop(SETUP_TASK_KINDS.has(execution.kind) ? 'setup' : 'superseded');
                 }
             });
         });
     }
 }
 
-/** Give the tracker's failed builds their error lines; the result stops the listeners and any re-run. */
+/** Give the tracker's failed builds their error lines; `stopFollowUps` stops the re-runs; the result stops the listeners and any re-run. */
 export function attachBuildDiagnosis(tracker: CmsisJobTracker, host: DiagnosisHost): { dispose(): void } {
     const runner = new BuildDiagnosisRunner(tracker, host);
     const finished = tracker.onDidFinishJob((job) => runner.onFinished(job));
     const started = tracker.onDidStartExecution((execution) => runner.onStarted(execution));
+    const stopRequested = tracker.onDidRequestFollowUpStop(() => runner.stopAll());
     return {
         dispose: () => {
             finished.dispose();
             started.dispose();
+            stopRequested.dispose();
             runner.dispose();
         },
     };
@@ -820,9 +1443,9 @@ export function attachBuildDiagnosis(tracker: CmsisJobTracker, host: DiagnosisHo
 // ── The real host ───────────────────────────────────────────────────────────
 
 /** A CMSIS Solution query's answer, read by `interpret`; undefined when it fails or is slow. Never throws. */
-async function askFor(command: string, interpret: (answer: unknown) => string | undefined): Promise<string | undefined> {
+async function askFor(getter: SolutionGetter, interpret: (answer: unknown) => string | undefined): Promise<string | undefined> {
     try {
-        return interpret(await withTimeout(command, QUERY_MS, () => Promise.resolve(vscode.commands.executeCommand<unknown>(command))));
+        return interpret(await withTimeout(`cmsis ${getter}`, QUERY_MS, () => Promise.resolve(solutionGetter(getter))));
     } catch {
         return undefined;
     }
@@ -858,13 +1481,14 @@ function killProcessTree(child: DiagnosticChild, platform: NodeJS.Platform): voi
 export function vscodeDiagnosisHost(clock: TrackerClock): DiagnosisHost {
     return {
         rerunEnabled: () => vscode.workspace.getConfiguration('cmsis-developer-assistant').get<boolean>('build.diagnosticRerun', true) !== false,
-        solutionFile: () => askFor('cmsis-csolution.getSolutionFile', solutionFileOf),
-        activeTarget: () => askFor('cmsis-csolution.getActiveTargetSet', activeTargetSetOf),
+        solutionFile: () => askFor('getSolutionFile', solutionFileOf),
+        activeTarget: () => askFor('getActiveTarget', activeTargetSetOf),
         outputDirectorySetting: () => {
             const value: unknown = vscode.workspace.getConfiguration('cmsis-csolution').get<unknown>('outputDirectory');
             return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
         },
         packRoot: () => effectiveToolchainPackRoot(),
+        apiToolsEnvironment: () => apiToolsEnvironment(),
         workingDirectory: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
         baseEnvironment: () => process.env,
         platform: process.platform,
@@ -872,5 +1496,6 @@ export function vscodeDiagnosisHost(clock: TrackerClock): DiagnosisHost {
         killTree: (child) => killProcessTree(child, process.platform),
         clock,
         knownMessageLines,
+        buildResult: (execution) => v3Method(peekSolutionApi(vscode.extensions.getExtension(SOLUTION_EXTENSION_ID)), 'getBuildResult')?.(execution),
     };
 }

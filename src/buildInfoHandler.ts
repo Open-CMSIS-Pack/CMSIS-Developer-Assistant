@@ -26,9 +26,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
     BuildContext, BuildInfoHost, ElfInfo, ImageArtifacts, MapFile, MemoryRegion, SymbolHit, computeRegionUsage, findRegion, hex, inputSectionAt,
-    isInsideAny, looksLikeBuildLog, outputSectionAt, parseMapFile, prefixedLog, readBuildLog, readElf, regionsFor, renderArtifacts, renderDiagnostics,
+    isInsideAny, looksLikeBuildLog, outputSectionAt, parseMapFile, readBuildLog, readElf, regionsFor, renderArtifacts, renderDiagnostics,
     renderLayout, renderLookup, renderNoBuild, renderNoLog, renderUsage, resolveBuildContext, sectionAt, symbolAt, topSymbols, uncoveredRanges, usageRegions,
 } from './core/buildInfo';
+import { isResultLogOf } from './core/buildResult';
 import type { ToolText } from './core/toolResult';
 import { runTool } from './core/toolRun';
 
@@ -157,6 +158,7 @@ export class BuildInfoHandler {
                     },
                     regionFile,
                     root: this.root(),
+                    sourceBrowsing: this.host.sourceBrowsing?.() === true,
                 });
             }
             const name = args.name!.trim();
@@ -173,7 +175,10 @@ export class BuildInfoHandler {
                 }
             }
             log.debug(`'${name}': ${hits.length} ${matchKind} match(es) among ${defined.length} defined symbols`);
-            return renderLookup({ ctx, image, elf, map, query: name, hits: hits.map(hitFor), matchKind, regionFile, root: this.root() });
+            return renderLookup({
+                ctx, image, elf, map, query: name, hits: hits.map(hitFor), matchKind, regionFile, root: this.root(),
+                sourceBrowsing: this.host.sourceBrowsing?.() === true,
+            });
         });
     }
 
@@ -293,7 +298,12 @@ export class BuildInfoHandler {
         return parsed;
     }
 
-    /** Candidate build logs, newest first; logs under the context's out/ folder come before workspace-wide ones. */
+    /**
+     * Candidate build logs, newest first; logs under the context's out/ folder
+     * come before workspace-wide ones. The out/ folder is the solution's, so
+     * it holds the captured logs of every target: those of another target
+     * than the context's are no candidates.
+     */
     private async findLogs(ctx: BuildContext | undefined, log: BuildInfoHost['log']): Promise<string[]> {
         const found = new Set<string>();
         for (const glob of this.host.settings().logGlobs) {
@@ -302,7 +312,8 @@ export class BuildInfoHandler {
             } catch (e) { log.warn(`findFiles(${glob}) failed: ${e}`); }
         }
         const outDir = ctx ? path.dirname(ctx.run.file) : undefined;
-        const entries = [...found].map(f => {
+        const targetType = ctx?.run.targetType;
+        const entries = [...found].filter(f => !targetType || isResultLogOf(f, targetType) !== false).map(f => {
             try {
                 const st = fs.statSync(f);
                 return { file: f, mtimeMs: st.mtimeMs, inOut: outDir ? f.startsWith(outDir + path.sep) : false };

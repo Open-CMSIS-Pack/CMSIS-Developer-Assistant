@@ -33,7 +33,6 @@ import { cbuildRunGdbPorts } from './core/packDocs/cbuildRun';
 import { CHANNEL_TIMINGS, ChannelTimings, OpName, forwardTimeoutMs, mayWaitForUser } from './core/opTable';
 import { problemJournal, type ProblemJournal } from './core/problemJournal';
 import { serialController } from './core/serialController';
-import { serialMonitorBridge } from './core/serialMonitorBridge';
 import { LagMonitor, NoticeGate, RouterWarning, RouterWatch, busyCallsOf, portAnswers, portSilent, secondsText } from './core/windowHealth';
 import { toolNameOf } from './core/windowStatus';
 import { SOLUTION_EXTENSION_ID } from './core/bootstrapState';
@@ -41,7 +40,7 @@ import { solutionFileOf } from './core/solutionAnswers';
 import { logger } from './utils/logger';
 import { notifyWarning } from './utils/notify';
 import { liveSessionsExcept, onSessionBegins, registrySession } from './utils/sessionStateTracker';
-import { activeCbuildRunFile } from './utils/solutionQueries';
+import { activeCbuildRunFile, solutionGetter } from './utils/solutionQueries';
 import { withTimeout } from './utils/timeout';
 import { WindowStatus } from './windowStatus';
 
@@ -145,18 +144,17 @@ const SOLUTION_QUERY_MS = 3_000;
 
 /**
  * Ask the CMSIS Solution extension for its active solution, but only while it
- * is active: running its command would activate it in every window.
+ * is active, through the getter of its API version 3.
  */
 function querySolutionFile(): Thenable<unknown> | undefined {
     if (!vscode.extensions.getExtension(SOLUTION_EXTENSION_ID)?.isActive) {
         return undefined;
     }
-    return vscode.commands.executeCommand<unknown>('cmsis-csolution.getSolutionFile');
+    return solutionGetter('getSolutionFile');
 }
 
 async function defaultSerialTeardown(): Promise<void> {
     await serialController.close();
-    serialMonitorBridge.unsubscribe();
 }
 
 /**
@@ -271,7 +269,7 @@ export class WindowCoordinator {
         this.portReservations = new GdbPortReservations(this.registry.gdbReservationDirectory(), this.registry.ownPid(), undefined,
             path.dirname(this.registry.gdbReservationDirectory()));
         this.localHandler = new DebuggingHandler(executor, configManager, options.timeoutInSeconds, this.journal,
-            () => this.otherWindowPorts(), this.portReservations);
+            () => this.otherWindowPorts(), this.portReservations, () => this.solutionFile);
     }
 
     /** True when this window owns the well-known port. */
@@ -734,7 +732,8 @@ export class WindowCoordinator {
      * the window listing, and publish again when the answer changed. The
      * extension exports no active solution, so this asks its command. A
      * display detail, not a routing decision: it never throws, and a failed
-     * or slow query keeps the last answer.
+     * or slow query keeps the last answer. The window's `get_session_status`
+     * names this answer when its own question is not back in time (#124).
      */
     private refreshSolutionFile(): void {
         if (this.disposed) { return; }

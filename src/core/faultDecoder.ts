@@ -18,9 +18,9 @@
  * Cortex-M fault register decoder.
  *
  * decodeFault() turns CFSR, HFSR, DFSR, MMFAR, BFAR and AFSR into a structured
- * DecodedFault that both get_fault_info (rendered by renderFaultReport) and
- * diagnose_fault (triage) consume. decodeFaultRegisters() is the text form
- * get_fault_info has always returned.
+ * DecodedFault, which the triage of diagnose_fault consumes.
+ * faultRegisterLines() is its text form in that tool's report: the values of
+ * the status registers and one line per set bit.
  */
 
 export interface FaultRegisters {
@@ -49,7 +49,7 @@ export interface FaultFlag {
     reg: FaultStatusRegister;
     name: string;
     bit: number;
-    /** The line get_fault_info prints for this bit. */
+    /** The line the report prints for this bit. */
     text: string;
 }
 
@@ -70,7 +70,7 @@ export interface DecodedFault {
 
 const hex8 = (n: number) => `0x${(n >>> 0).toString(16).padStart(8, '0')}`;
 
-/** Bit tables in report order. Texts are the lines get_fault_info has always printed. */
+/** Bit tables in report order. Texts are the lines agents have always read for these bits. */
 const HFSR_BITS: ReadonlyArray<[number, string, string]> = [
     [31, 'DEBUGEVT', 'DEBUGEVT: Debug event escalated to HardFault (debug monitor disabled)'],
     [30, 'FORCED', 'FORCED: Escalated fault (check CFSR for root cause)'],
@@ -101,6 +101,7 @@ const UFSR_BITS: ReadonlyArray<[number, string, string]> = [
     [0, 'UNDEFINSTR', 'UNDEFINSTR: Undefined instruction'],
 ];
 const DFSR_BITS: ReadonlyArray<[number, string, string]> = [
+    [5, 'PMU', 'PMU: PMU counter overflow debug event (Armv8.1-M)'],
     [4, 'EXTERNAL', 'EXTERNAL: External debug request'],
     [3, 'VCATCH', 'VCATCH: Vector catch'],
     [2, 'DWTTRAP', 'DWTTRAP: DWT match'],
@@ -143,29 +144,23 @@ export function decodeFault(regs: FaultRegisters): DecodedFault {
     return { regs, mmfsr, bfsr, ufsr, flags, faultClass, escalated: (HFSR & (1 << 30)) !== 0, faultAddress };
 }
 
-/** The get_fault_info text. */
-export function renderFaultReport(decoded: DecodedFault): string {
-    const { regs, mmfsr, bfsr, ufsr, flags } = decoded;
-    const lines = (reg: FaultStatusRegister) => flags.filter(f => f.reg === reg).map(f => `  ${f.text}\n`).join('');
-
-    let report = '=== Cortex-M Fault Analysis ===\n\n';
-    report += `HFSR  = ${hex8(regs.HFSR)}\n` + lines('HFSR');
-    report += `\nMMFSR = 0x${mmfsr.toString(16).padStart(2, '0')}\n` + lines('MMFSR');
-    report += `\nBFSR  = 0x${bfsr.toString(16).padStart(2, '0')}\n` + lines('BFSR');
-    report += `\nUFSR  = 0x${ufsr.toString(16).padStart(4, '0')}\n` + lines('UFSR');
-    report += `\nDFSR  = ${hex8(regs.DFSR)}\n` + lines('DFSR');
-    if (regs.AFSR !== 0) {
-        report += `\nAFSR  = ${hex8(regs.AFSR)} (implementation-defined)\n`;
-    }
-    if (regs.CFSR === 0 && regs.HFSR === 0) {
-        report += '\nNo fault flags set. Target may not be in a fault handler.\n';
-    }
-    return report;
-}
-
 /**
- * Decode Cortex-M fault registers into a human-readable report.
+ * The status registers as the diagnose_fault report shows them: one line with
+ * the value of each (the AFSR only when it is not zero), then the line of
+ * every set bit in the order decodeFault() lists them: HFSR, MMFSR, BFSR,
+ * UFSR, DFSR.
  */
-export function decodeFaultRegisters(regs: FaultRegisters): string {
-    return renderFaultReport(decodeFault(regs));
+export function faultRegisterLines(decoded: DecodedFault): string[] {
+    const { regs, mmfsr, bfsr, ufsr, flags } = decoded;
+    const values = [
+        `HFSR=${hex8(regs.HFSR)}`,
+        `MMFSR=0x${mmfsr.toString(16).padStart(2, '0')}`,
+        `BFSR=0x${bfsr.toString(16).padStart(2, '0')}`,
+        `UFSR=0x${ufsr.toString(16).padStart(4, '0')}`,
+        `DFSR=${hex8(regs.DFSR)}`,
+    ];
+    if (regs.AFSR !== 0) {
+        values.push(`AFSR=${hex8(regs.AFSR)} (implementation-defined)`);
+    }
+    return [`Fault registers: ${values.join(' ')}`, ...flags.map((f) => `  ${f.text}`)];
 }

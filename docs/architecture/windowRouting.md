@@ -59,7 +59,8 @@ control port and token, the workspace folders, the window name, whether a
 debug session is active and with which configuration, the CMSIS solution
 path when the CMSIS Solution extension reports one (its `getSolutionFile`
 command, asked only while that extension is active, since running it would
-activate it; a changed answer is published at once), and its role (`router`
+activate it; a changed answer is published at once, and the window's
+`get_session_status` falls back to it when its own question stalls), and its role (`router`
 or `worker`; windows of 2.5.0 and earlier write none). Since 2.5.1 it also
 holds the extension `version`, and from the first heartbeat on `lagMs`, the
 event-loop delay of the last 20 s, and `busy`, the agent calls running there
@@ -192,13 +193,21 @@ catalog, which every window answers alike, so it takes the ladder and, where
 the ladder would refuse a tie, the router's own window
 (`resolveAnyWindow()`, which `open_solution` uses for its tie too).
 `serial_list_ports` goes the same way: the serial ports belong to the
-machine, and every window lists the same ones. The other serial tools keep
+machine, and every window lists the same ones. Since 2.9.6 its last line is
+the state of the port the answering window owns, and the call restarts that
+port's idle time: for a session with a target that is the target's window,
+which is the port the session opened; on a tie it is the router's own
+window, whose port may be none of the session's, where the separate
+`serial_status` was refused. The list is worth more than a refusal there,
+and the line names the path and the holder. The other serial tools keep
 the ladder, since a port is opened and read in one window.
 
 `get_session_status` is the call agents make when another one failed, and
 its description promises that it never fails. On a tie it is therefore
 answered, not refused (`resolveForStatus()`, `statusWithoutTarget()`): with
-idle windows `State: no-session`, why there is no target, and the windows;
+idle windows `State: no-session`, why there is no target, and the windows,
+each with the csolution it has active (`cmsis=`), which is how an agent
+asked about "the current solution" sees that it has to ask (#124);
 with several debugging windows `State: no target window`, and each of them
 with the state line its own status gives within 5 s, asked all at once
 (`State: stopped`, or `State: unknown` with why); then the same ways to
@@ -217,6 +226,21 @@ another project's context: `knowledge_search` is one of the
 `WINDOW_ARGUMENT_TOOLS`, so `window` names the window whose project scopes
 the search, without making it the session's target. The documentation ops
 keep refusing the tie: their manuals belong to one window's target.
+
+The source ops (`source_find`, `source_get`) take the ladder like the
+build-artefact ops, with one addition for a symbol id. An id is a place,
+`name@path:line:column`, with the path relative to the solution folder of
+the window that wrote it: it names no window, and read in another window it
+would be a place in another project. A pinned session shows it: an absolute
+`fileFullPath` sends `source_find` to the file's window, and the pin would
+take the `source_get` with the id from that answer. So every session
+remembers the window that answered its last source call, by pid and by its
+folders for a reload, and a `source_get` whose `symbol` has the shape of an
+id (`isSymbolId()`) and carries no path goes there
+(`resolveForSymbolId()`), without becoming the session's target; the answer
+says so when that is another window than the session's. A plain name
+follows the session. No source call answered yet, or that window gone: the
+id follows the session too, as before.
 
 The default target comes after the cache so that a path the agent named
 keeps its window within the session. For a click in the status bar to take
@@ -291,6 +315,21 @@ it looks:
   unique records; another window can reclaim a dead process's record.
   Unknown or malformed owners fail closed. The registry root and the
   reservation directory have the same ownership and symlink checks.
+  No late start passes this guard: VS Code takes a launch up after awaits of
+  its own, a CMSIS Run task starts once CMSIS Solution has fetched the tasks,
+  and VS Code may still "Debug Anyway" after a failed pre-launch task. So a
+  reservation ends only on evidence that its start is gone, never on a
+  timeout or a stop (#127). A start VS Code drops says so to nobody: its
+  reservation stays pending (`pending()` lists it for the owning window's
+  status tools), and that window's next start on the port takes it over
+  (`acquire` with `takeOver`), with no moment in which another window could
+  have it; the taken-over reservation still covers the earlier start and goes
+  back to it when the new start is over, unless that start reported its end
+  meanwhile (see
+  [debuggingHandler.md](debuggingHandler.md#a-start-that-never-got-its-session)).
+  For another window, a reload of the owning window frees the port. The
+  owner record says whether a launch or a CMSIS Run reserved, so that another
+  window's refusal names the way out there.
 - **Checking.** After reserving, `cmsis_action load_and_debug` (for each launch
   configuration of the active target that fixes a port: those of its
   cbuild-run debugger, FVP or not, on that file's GDB ports,
@@ -506,8 +545,7 @@ and the problem journal. `sessionEnded {sessionId}` (#49) is one: the router
 posts it, fire-and-forget with 2 s, to every window an MCP session forwarded
 to once the session ended (`RoutingDebuggingHandler.sessionEnded()`, which
 remembers those pids per session), and the window releases the serial port
-and the Serial Monitor subscription the session held there (see
-[serial.md](serial.md)). A window of an earlier version answers "not a known
+the session held there (see [serial.md](serial.md)). A window of an earlier version answers "not a known
 operation", which the router ignores.
 
 All other ops run through `runJournaled()`: registered in the window's
@@ -570,7 +608,8 @@ releases the window's serial ports, giving that step at most two seconds.
 ## Tests
 
 - `src/test/routing.test.ts`: the ladder, pins, refusals and a control-server
-  round trip; the breakpoint ops of a pinned session; `serial_list_ports` and `get_session_status` on a tie (the
+  round trip; the breakpoint ops of a pinned session; a symbol id of the source tools in a pinned and in an
+  unpinned session; `serial_list_ports` and `get_session_status` on a tie (the
   router's own window; the status across idle and debugging windows, a
   window that does not answer); typed outcomes — a worker error with its code and the target
   kept, a dead port, a silent window, 2.3.10 replies, both envelopes; the
@@ -598,7 +637,12 @@ releases the window's serial ports, giving that step at most two seconds.
   GDB port of a configuration, a session and a CMSIS Run, the cbuild-run
   file's ports, the claims a window publishes and what readers admit; the
   bind test against servers on 127.0.0.1 and the wildcard without a client,
-  the holder, the refusal texts
+  the holder, the refusal texts, this window's own pending start among them
+- `src/test/gdbPortReservations.test.ts`: one owner per port across
+  windows, adoption and release, batches, stale observations, dead owners,
+  unsafe directories; the pending starts a window lists and takes over, the
+  way back to the earlier start with its batch, and none for a start that
+  reported its end (#127)
 - `src/test/windowStatus.test.ts`: the item's text and tooltip in every state,
   the Select Target Window entries, and a tool name for every op
 - `src/test/atomicFile.test.ts` and `src/test/loopback.test.ts`: the writers'

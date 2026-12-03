@@ -44,6 +44,8 @@ export interface BuildInfoHost {
      */
     findFiles(glob: string): Promise<string[]>;
     settings(): BuildInfoSettings;
+    /** Whether the session offers the source tools; `lookup_symbol` then hands a found symbol over to `source_find`. */
+    sourceBrowsing?(): boolean;
     log: BuildInfoLog;
     /** The active csolution / target-type, when the host can ask — picks one of several cbuild-run contexts. */
     activeContext?(): Promise<ActiveContextHint | undefined>;

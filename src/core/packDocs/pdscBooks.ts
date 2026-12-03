@@ -28,6 +28,7 @@ import * as path from 'path';
 import { ARM_DOCS, ArmDocEntry, ArmDocKind, armDocId, armDocUrl, armKindOrder, knownNpuOf, normalizeNpu, parseArmDocUrl } from './armDocs';
 import { PackId, formatPackId } from './cbuildRun';
 import { PackDocsLog, silentLog } from './host';
+import type { DocParent } from '../../docService/contract';
 import { XmlElement, childrenOf, decodeEntities, parseXml } from './xmlLite';
 
 /**
@@ -35,7 +36,7 @@ import { XmlElement, childrenOf, decodeEntities, parseXml } from './xmlLite';
  * the pack no `<book>` names, `arm` for the built-in Arm document catalogue,
  * `workspace` for PDFs the user dropped into a workspace docs folder.
  */
-export type BookScope = 'device' | 'subFamily' | 'family' | 'board' | 'unlisted' | 'arm' | 'user' | 'workspace';
+export type BookScope = 'device' | 'subFamily' | 'family' | 'board' | 'unlisted' | 'arm' | 'user' | 'project' | 'workspace';
 export type BookCategory = 'overview' | 'manual' | 'schematic' | 'setup' | 'other';
 /**
  * `pack`: a file inside a pack; `web`: a URL, cached once fetched; `user`: a
@@ -81,6 +82,44 @@ export interface DocRef {
     format?: 'pdf' | 'html';
     /** How `p.<n>` is to be read; `section` for HTML documents. */
     unit?: 'page' | 'section';
+    /**
+     * What CMSIS Solution's document inventory (`~/.cmsis/docs.yml`) says
+     * about this document, when it lists it: `copy`, the local copy it
+     * downloaded or imported (read in place of a download of this
+     * extension); `error`, why its download failed; `user`, a document the
+     * user added in the CMSIS view.
+     */
+    /** Why this window's last `fetch_doc` of it failed, until one succeeds. */
+    fetchFailure?: string;
+    /**
+     * A pack's book: the device or board of the target it is listed for, as
+     * CMSIS Solution keys them. It names the folder of the book's index in
+     * CMSIS Solution's document folder (`indexDir.ts`).
+     */
+    listedFor?: DocParent;
+    /**
+     * What the document service (2.9.2) knows of it: its parent and name
+     * there, the scope, the copy, an open request, the last failure, and the
+     * view where the user resolves it.
+     */
+    service?: {
+        parent: DocParent;
+        name: string;
+        scope: 'user' | 'project';
+        copy?: string;
+        requested?: { by: string; reason: string };
+        error?: { kind: string; detail?: string; url?: string };
+        view: string;
+    };
+    inventory?: {
+        copy?: string;
+        error?: string;
+        user?: boolean;
+        /** The document's `name` in the inventory, as written: its identity there. */
+        name?: string;
+        /** The entry that lists it: a device or board key, or the `arm-docs` commons. */
+        parent?: { tag: 'device' | 'board' | 'common'; key: string };
+    };
 }
 
 export interface PdscInfo {
@@ -200,11 +239,6 @@ export function loadPdsc(pdscPath: string, id: PackId, log: PackDocsLog = silent
     return info;
 }
 
-export function clearPdscCache(): void {
-    pdscCache.clear();
-    declaredCache.clear();
-}
-
 export function slug(text: string): string {
     return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'doc';
 }
@@ -237,7 +271,7 @@ export function isReadable(d: DocRef): boolean {
     return true;
 }
 
-function normalizeCategory(value: string | undefined): BookCategory | undefined {
+export function normalizeCategory(value: string | undefined): BookCategory | undefined {
     const v = value?.trim().toLowerCase();
     if (v === 'overview' || v === 'manual' || v === 'schematic' || v === 'setup' || v === 'other') { return v; }
     return undefined;
@@ -397,7 +431,7 @@ function bookToDoc(book: XmlElement, scope: BookScope, pdsc: PdscInfo): DocRef {
     return doc;
 }
 
-const SCOPE_ORDER: Record<BookScope, number> = { device: 0, subFamily: 1, family: 2, board: 3, unlisted: 4, arm: 5, user: 6, workspace: 7 };
+const SCOPE_ORDER: Record<BookScope, number> = { device: 0, subFamily: 1, family: 2, board: 3, unlisted: 4, arm: 5, project: 6, user: 7, workspace: 8 };
 const CATEGORY_ORDER: Record<string, number> = { manual: 0, overview: 1, undefined: 2, other: 3, setup: 4, schematic: 5 };
 
 export function sortDocs(docs: DocRef[]): DocRef[] {

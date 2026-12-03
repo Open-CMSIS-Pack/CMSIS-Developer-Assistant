@@ -58,7 +58,7 @@ export function registerBuildInfoTools(mcpServer: McpServer, dispatch: PackDocsD
     }, async (args) => reply(await dispatch('handleGetMemoryUsage', args)));
 
     mcpServer.registerTool('lookup_symbol', {
-        description: 'Find a symbol by name (exact, then case-insensitive, then substring) — address, size, type, section, defining object — ' +
+        description: 'Find a symbol in the linked image by name (exact, then case-insensitive, then substring) — address, size, type, section, defining object — ' +
             'or the symbol, section and region that contain an address (a fault PC or LR).',
         annotations: readOnly,
         inputSchema: {

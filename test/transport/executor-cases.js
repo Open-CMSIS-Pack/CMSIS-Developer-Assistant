@@ -960,8 +960,6 @@ async function main() {
         await ex.readExceptionFrame(0x30000f00, undefined, 0x28);
         check('F3 exception frame behind the additional state context: 0x28 + 32 bytes from SP up',
             calls[0].json === '{"memoryReference":"0x30000f00","count":72}', calls.map((c) => c.json));
-        const info = await ex.getFaultInfo();
-        check('F getFaultInfo text', info.startsWith('=== Cortex-M Fault Analysis ==='));
         reset();
         const e = await rejects(new DebuggingExecutor().readFaultRegisters());
         console.log(`       fault no session: ${e && e.message}`);
@@ -1250,7 +1248,7 @@ async function main() {
             && eq(r, { scopes: [{ name: 'Local', variablesReference: 1, expensive: false, variables: [{ name: 'v1' }] }], skipped: ['Registers'] }), r);
         calls.length = 0;
         const r2 = await ex.getVariablesForFrame(3, 'all');
-        check('V4 get_frame_variables\' all leaves it out too', eq(reads(), [1]) && eq(r2.skipped, ['Registers']), r2);
+        check('V4 a frame by id: all leaves it out too', eq(reads(), [1]) && eq(r2.skipped, ['Registers']), r2);
         scopes = [...scopes, { name: 'Global', variablesReference: 4, expensive: true }];
         calls.length = 0;
         const r3 = await ex.getVariables(3, 'global');
@@ -1328,6 +1326,28 @@ async function main() {
         stub.debug.stopDebugging = async () => { throw new Error('stop bad'); };
         const e = await rejects(new DebuggingExecutor().stopDebugging(session));
         console.log(`       S5 text: ${e && e.message}`);
+    }
+    reset();
+    {
+        // #127: with no session listed, VS Code's stop without an argument cancels the starts it still prepares;
+        // with one listed it would end every session, so nothing is sent.
+        const calls = [];
+        stub.debug.stopDebugging = async (...args) => { calls.push(args); };
+        const sent = await new DebuggingExecutor().cancelPendingStarts();
+        check('cancelPendingStarts without a session: one stop without an argument', sent === true && eq(calls, [[]]), calls);
+        const focused = makeSession(() => undefined);
+        focusOn(focused.session);
+        calls.length = 0;
+        check('cancelPendingStarts with a focused session: nothing sent', await new DebuggingExecutor().cancelPendingStarts() === false && calls.length === 0, calls);
+        reset();
+        trackerFor(makeSession(() => undefined).session);
+        check('cancelPendingStarts with a live session out of focus: nothing sent',
+            await new DebuggingExecutor().cancelPendingStarts() === false && calls.length === 0, calls);
+        reset();
+        stub.debug.stopDebugging = async () => { throw new Error('cancel bad'); };
+        const e = await rejects(new DebuggingExecutor().cancelPendingStarts());
+        check('cancelPendingStarts: a failure is wrapped', e && e.message === 'Cancelling the pending debug start failed: cancel bad', e && e.message);
+        stub.debug.stopDebugging = async () => {};
     }
     reset();
     {

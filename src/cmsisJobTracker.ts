@@ -48,8 +48,11 @@
  * meanwhile, and `waitFor` waits for it as it waits for the job. The window's tracker gets that listener from
  * `src/cmsisBuildDiagnosis.ts`; it reads the failed task's definition
  * (`definitionOf`) and stops its re-run when a build starts
- * (`onDidStartExecution`). `src/windowProblems.ts` journals failed jobs and
- * the error lines of failed builds for the problem journal (#48).
+ * (`onDidStartExecution`) or `cmsis_action stop_build` asks for it
+ * (`stopFollowUps`). `src/windowProblems.ts` journals failed jobs and
+ * the error lines of failed builds for the problem journal (#48), and
+ * `src/runOutputCapture.ts` reads the terminal output of the CMSIS Run
+ * tasks it sees start (#134).
  *
  * The class reads its events from a `TaskEventSource` and time from a
  * `TrackerClock`; tests hand it fakes.
@@ -68,6 +71,8 @@ import {
     classifyByLabelLoosely,
     classifyCmsisTask,
     CmsisTaskKind,
+    executionIn,
+    isBuildAction,
     isSettled,
     Job,
     JobAction,
@@ -78,12 +83,15 @@ import {
     PENDING_DIAGNOSIS,
     ProbeOwner,
     reduceJob,
+    RunKind,
     settleJob,
+    SETUP_TASK_KINDS,
     TaskFacts,
     withDiagnosis,
     WORKSPACE_SOURCE,
 } from './core/cmsisTasks';
-import { taskCommandWords } from './core/gdbServerPorts';
+import { runTaskKind, taskCommandWords } from './core/gdbServerPorts';
+import { attachRunOutput, vscodeShellSource } from './runOutputCapture';
 import { logger } from './utils/logger';
 
 /** A task's definition: `type`, and for a build the fields cbuild's command line is made from. */
@@ -145,6 +153,8 @@ export interface LiveExecution {
     /** Already running when the tracker started, so its real start is unknown. */
     readonly seeded: boolean;
     processStartedAt?: number;
+    /** For a CMSIS Run, what its command line says it runs (`runTaskKind`): a GDB server or the FVP model; unset when it says neither. */
+    readonly runKind?: RunKind;
 }
 
 /** What `waitForEnd` found: when each execution ended, and which are still alive. */
@@ -163,6 +173,9 @@ export const JOB_RETENTION_MS = 10 * 60_000;
 export const LABEL_FETCH_MS = 3_000;
 /** How often `waitForEnd` looks again when no end event arrives (executions the tracker does not classify). */
 const END_POLL_MS = 250;
+/** `waitFor` looks at the job record again after this long, then twice as long each time up to the maximum (#139). */
+const WAIT_LOOK_FIRST_MS = 250;
+const WAIT_LOOK_MAX_MS = 5_000;
 
 /** The job id prefix of each action: `b-3` is the third job of the window, a build. */
 const ID_PREFIX: Readonly<Record<JobAction, string>> = {
@@ -232,6 +245,7 @@ export class CmsisJobTracker {
     private readonly endWatchers = new Set<() => void>();
     private readonly finishListeners = new Set<(job: Job) => void>();
     private readonly diagnosisListeners = new Set<(job: Job) => void>();
+    private readonly followUpStopListeners = new Set<() => void>();
     private readonly startListeners = new Set<(execution: LiveExecution) => void>();
     /** Work that completes a settled job's result (#15), by job id. */
     private readonly followUps = new Map<string, Promise<void>>();
@@ -305,6 +319,32 @@ export class CmsisJobTracker {
         }
     }
 
+    /**
+     * The job's command is held back until CMSIS Solution's setup task `name`
+     * ends (#138): `status` and the job's result say so. A settled job is
+     * left as it is.
+     */
+    holdBack(id: string, name: string): void {
+        const job = this.jobs.get(id);
+        if (job && !isSettled(job.state)) {
+            this.store(job, { ...job, heldBy: { name, since: job.heldBy?.since ?? this.clock.now() } });
+        }
+    }
+
+    /** The job's command goes out now: it is no longer held back. */
+    release(id: string): void {
+        const job = this.jobs.get(id);
+        // A settled job keeps it: its result says it never went out.
+        if (job?.heldBy && !isSettled(job.state)) {
+            this.store(job, { ...job, heldBy: undefined });
+        }
+    }
+
+    /** Open jobs whose command is still held back behind a setup task, oldest first. */
+    heldJobs(): Job[] {
+        return this.openJobs().filter((job) => job.heldBy !== undefined);
+    }
+
     /** Forget an open job that turned out to have no task of its own: a load_and_debug without a pre-launch Load. */
     discard(id: string): void {
         const job = this.jobs.get(id);
@@ -328,7 +368,10 @@ export class CmsisJobTracker {
     /**
      * Resolves with the job once it settled and the work that completes its
      * result (`completeWith`) is done, or with the job as it is when
-     * `deadline` (the tracker's clock) passes first. Never rejects.
+     * `deadline` (the tracker's clock) passes first. Never rejects. Besides
+     * the wake-up of the settle, it looks at the job record again on a
+     * backoff (#139), so that a wake-up that never comes cannot hold the
+     * call until its deadline while `status` already has the result.
      */
     waitFor(id: string, deadline: number): Promise<Job | undefined> {
         const job = this.jobs.get(id);
@@ -339,14 +382,28 @@ export class CmsisJobTracker {
         return new Promise((resolve) => {
             const waiting = this.waiters.get(id) ?? new Set<(job: Job) => void>();
             this.waiters.set(id, waiting);
-            let cancel: () => void = () => undefined;
+            let cancelDeadline: () => void = () => undefined;
+            let cancelLook: () => void = () => undefined;
             const wake = (current: Job): void => {
                 waiting.delete(wake);
-                cancel();
+                cancelDeadline();
+                cancelLook();
                 resolve(current);
             };
+            const look = (delay: number): void => {
+                cancelLook = this.clock.startTimer(delay, () => {
+                    const current = this.jobs.get(id);
+                    if (!current || this.isFinal(current)) {
+                        this.log(`CMSIS job tracker: job ${id} was found ${current ? 'settled' : 'gone'} by its waiter's look, without a wake-up`);
+                        wake(current ?? job);
+                        return;
+                    }
+                    look(Math.min(delay * 2, WAIT_LOOK_MAX_MS));
+                });
+            };
             waiting.add(wake);
-            cancel = this.clock.startTimer(remaining, () => wake(this.jobs.get(id) ?? job));
+            cancelDeadline = this.clock.startTimer(remaining, () => wake(this.jobs.get(id) ?? job));
+            look(WAIT_LOOK_FIRST_MS);
         });
     }
 
@@ -409,14 +466,14 @@ export class CmsisJobTracker {
      * and `waitFor` waits for it. A rejected `work` becomes a diagnosis that
      * says so. A build that exited 0 whose check says `failed` becomes a
      * failed job (`withDiagnosis`). Meant for `onDidFinishJob` listeners;
-     * once per job.
+     * once per job. `pending` is what the job carries meanwhile.
      */
-    completeWith(id: string, work: Promise<JobDiagnosis>): void {
+    completeWith(id: string, work: Promise<JobDiagnosis>, pending: JobDiagnosis = PENDING_DIAGNOSIS): void {
         const job = this.jobs.get(id);
         if (!job || !isSettled(job.state) || this.followUps.has(id)) {
             return;
         }
-        this.jobs.set(id, { ...job, diagnosis: PENDING_DIAGNOSIS });
+        this.jobs.set(id, { ...job, diagnosis: pending });
         const settled = work.then((diagnosis) => diagnosis, (caught: unknown) => failedDiagnosis(caught)).then((diagnosis) => {
             this.followUps.delete(id);
             const current = this.jobs.get(id);
@@ -448,6 +505,28 @@ export class CmsisJobTracker {
         return { dispose: () => this.diagnosisListeners.delete(listener) };
     }
 
+    /**
+     * Ask the work handed to `completeWith` to stop now (`cmsis_action
+     * stop_build`, #135): the diagnostic re-run of cbuild is no task, so
+     * ending tasks does not reach it. The jobs' diagnoses then say what the
+     * work found before the stop.
+     */
+    stopFollowUps(): void {
+        for (const listener of [...this.followUpStopListeners]) {
+            try {
+                listener();
+            } catch (caught) {
+                logger.error('CMSIS job tracker: a follow-up stop listener failed', caught);
+            }
+        }
+    }
+
+    /** Called when `stopFollowUps` asks the work handed to `completeWith` to stop. */
+    onDidRequestFollowUpStop(listener: () => void): { dispose(): void } {
+        this.followUpStopListeners.add(listener);
+        return { dispose: () => this.followUpStopListeners.delete(listener) };
+    }
+
     /** The definition of the task an execution the tracker saw ran, by its key; kept while a job or the live list refers to it. */
     definitionOf(key: number): TaskDefinitionLike | undefined {
         return this.definitions.get(key);
@@ -473,6 +552,14 @@ export class CmsisJobTracker {
     /** The CMSIS executions alive in this window, oldest first. */
     liveExecutions(): LiveExecution[] {
         return [...this.live.values()].sort((a, b) => a.startedAt - b.startedAt);
+    }
+
+    /**
+     * CMSIS Solution's own setup tasks alive in this window, oldest first
+     * (#138): no job's, but work in flight that a build waits for.
+     */
+    setupExecutions(): LiveExecution[] {
+        return this.liveExecutions().filter((execution) => SETUP_TASK_KINDS.has(execution.kind));
     }
 
     /** What holds, or is about to hold, the probe: CMSIS Run, Load+Run, Load, Erase, TargetInfo, and `flash`. */
@@ -518,6 +605,26 @@ export class CmsisJobTracker {
         const listed = this.aliveInVsCode();
         const all = listed ?? this.liveExecutions().map((execution) => execution.execution);
         return all.filter((execution) => factsOf(execution)?.type === BUILD_TASK_TYPE);
+    }
+
+    /**
+     * The build-type executions alive now that a `cmsis_action` call started: the build, rebuild or clean of an
+     * open job that a call armed. What `stop_build` ends first: a build the user started in the CMSIS view and
+     * CMSIS Solution's own setup are not this extension's to stop while one of its own runs.
+     */
+    ownBuildExecutions(): ExecutionLike[] {
+        const own: ExecutionLike[] = [];
+        for (const job of this.openJobs()) {
+            if (job.origin !== 'call' || !isBuildAction(job.action)) {
+                continue;
+            }
+            const main = executionIn(job, 'main');
+            const live = main ? this.live.get(main.key) : undefined;
+            if (live && factsOf(live.execution)?.type === BUILD_TASK_TYPE) {
+                own.push(live.execution);
+            }
+        }
+        return own;
     }
 
     /**
@@ -738,7 +845,8 @@ export class CmsisJobTracker {
         let entry = this.live.get(known ?? this.liveKeyOf(execution) ?? -1);
         const first = entry === undefined;
         if (!entry) {
-            entry = { key: this.nextKey++, execution, name: facts.name, kind, startedAt: now, seeded };
+            const runKind = kind === 'run' ? runTaskKind(execution.task) : undefined;
+            entry = { key: this.nextKey++, execution, name: facts.name, kind, startedAt: now, seeded, ...(runKind ? { runKind } : {}) };
             this.live.set(entry.key, entry);
             const definition = execution.task?.definition;
             if (definition && typeof definition === 'object') {
@@ -753,7 +861,7 @@ export class CmsisJobTracker {
         if (type === 'processStart' && entry.processStartedAt === undefined) {
             entry.processStartedAt = now;
         }
-        const event: JobEvent = { type, key: entry.key, name: entry.name, kind, at: now };
+        const event: JobEvent = { type, key: entry.key, name: entry.name, kind, at: now, ...(entry.runKind ? { runKind: entry.runKind } : {}) };
         this.dispatch(event);
         if (first && !this.isBound(entry.key)) {
             this.adopt(kind, event);
@@ -955,17 +1063,19 @@ function vscodeTaskSource(): TaskEventSource {
 let windowTracker: CmsisJobTracker | undefined;
 let windowDiagnosis: { dispose(): void } | undefined;
 let windowJournal: { dispose(): void } | undefined;
+let windowRunOutput: { dispose(): void } | undefined;
 
 /**
  * This window's tracker, created on first use, with the error lines of
- * failed builds (#15) and its failures journaled in the window's problem
- * journal (#48).
+ * failed builds (#15), its failures journaled in the window's problem
+ * journal (#48), and the output of its CMSIS Run tasks (#134).
  */
 export function windowJobTracker(): CmsisJobTracker {
     if (!windowTracker) {
         windowTracker = new CmsisJobTracker(vscodeTaskSource(), SYSTEM_CLOCK, (message) => logger.info(message));
         windowDiagnosis = attachBuildDiagnosis(windowTracker, vscodeDiagnosisHost(SYSTEM_CLOCK));
         windowJournal = attachJobJournal(windowTracker, problemJournal());
+        windowRunOutput = attachRunOutput(windowTracker, vscodeShellSource(), SYSTEM_CLOCK);
     }
     return windowTracker;
 }
@@ -984,6 +1094,8 @@ export function registerCmsisJobTracker(context: vscode.ExtensionContext): void 
                 windowDiagnosis = undefined;
                 windowJournal?.dispose();
                 windowJournal = undefined;
+                windowRunOutput?.dispose();
+                windowRunOutput = undefined;
                 windowTracker = undefined;
             }
             tracker.dispose();

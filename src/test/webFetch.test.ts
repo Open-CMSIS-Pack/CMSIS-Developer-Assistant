@@ -17,7 +17,7 @@
 /**
  * The arm.com resolver against trimmed copies of real documentation-service
  * responses (fixtures/packdocs/arm), the direct-PDF resolver, the download
- * guard rails, and fetchDocument end to end — all through an injected fetch.
+ * guard rails, and resolveDocument — all through an injected fetch.
  */
 
 import * as assert from 'assert';
@@ -28,7 +28,7 @@ import { armDocApiUrl, armDocId, armDocUrl, parseArmDocId, parseArmDocUrl } from
 import { silentLog } from '../core/packDocs/host';
 import { PageStore } from '../core/packDocs/pageStore';
 import { DocRef } from '../core/packDocs/pdscBooks';
-import { FetchFn, ResolveContext, armResolver, blockedHostReason, directPdfResolver, downloadPdf, fetchDocument, singlePdfExtension } from '../core/packDocs/webFetch';
+import { FetchFn, ResolveContext, armResolver, blockedHostReason, directPdfResolver, downloadPdf, htmlOnlyOutcome, resolveDocument, singlePdfExtension } from '../core/packDocs/webFetch';
 
 const FIXTURES = path.join(__dirname, '..', '..', '..', 'src', 'test', 'fixtures', 'packdocs');
 const ARM = path.join(FIXTURES, 'arm');
@@ -258,7 +258,7 @@ suite('webFetch private-address guard', () => {
     });
 });
 
-suite('webFetch download and fetchDocument', () => {
+suite('webFetch download and resolveDocument', () => {
     test('downloadPdf streams to a .part file, hashes, and refuses non-PDF or oversize bodies', async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'packdocs-dl-'));
         const html: Route = () => new Response('<html>no</html>', { status: 200, headers: { 'content-type': 'text/html' } });
@@ -268,9 +268,9 @@ suite('webFetch download and fetchDocument', () => {
         const got = await downloadPdf('https://x/a.pdf', dest, ctx(fn));
         assert.strictEqual(got.bytes, PDF_BYTES.length);
         assert.strictEqual(got.sha256.length, 64);
-        assert.ok(fs.existsSync(dest) && !fs.existsSync(`${dest}.part`));
+        assert.deepStrictEqual(fs.readdirSync(dir), ['doc.pdf'], 'the partial file became the copy');
         await assert.rejects(downloadPdf('https://x/page', path.join(dir, 'b.pdf'), ctx(fn)), /not a PDF \(text\/html\)/);
-        assert.ok(!fs.existsSync(path.join(dir, 'b.pdf.part')), 'no leftover');
+        assert.deepStrictEqual(fs.readdirSync(dir), ['doc.pdf'], 'no leftover');
         await assert.rejects(downloadPdf('https://x/huge.pdf', path.join(dir, 'c.pdf'), ctx(fn, { maxBytes: 1000 })), /maxPdfMb/);
         await assert.rejects(downloadPdf('https://x/missing.pdf', path.join(dir, 'd.pdf'), ctx(fn)), /HTTP 404/);
     });
@@ -278,46 +278,81 @@ suite('webFetch download and fetchDocument', () => {
     test('a write-stream error rejects the download instead of crashing the host or hanging', async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'packdocs-dl-err-'));
         const { fn } = fakeFetch({ 'https://x/a.pdf': pdf() });
-        // The .part path is a directory: the write stream fails asynchronously (EISDIR).
-        fs.mkdirSync(path.join(dir, 'e.pdf.part'));
-        await assert.rejects(downloadPdf('https://x/a.pdf', path.join(dir, 'e.pdf'), ctx(fn)), /download of .* failed: .*EISDIR/);
-        assert.ok(!fs.existsSync(path.join(dir, 'e.pdf')));
+        // The name of the copy is as long as a name may be: its partial file's name is longer, and the write stream
+        // fails when it opens the file, asynchronously.
+        const longest = `${'e'.repeat(251)}.pdf`;
+        await assert.rejects(downloadPdf('https://x/a.pdf', path.join(dir, longest), ctx(fn)), /download of .* failed: /);
+        assert.deepStrictEqual(fs.readdirSync(dir), []);
     });
 
-    test('fetchDocument caches the PDF and its provenance under the store id; annotate reads it back', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'packdocs-fetch-'));
-        const store = new PageStore(dir);
-        const { fn } = fakeFetch(ARM_ROUTES);
+    test('two downloads of one document at once: a partial file each, both resolve, the copy is whole', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'packdocs-dl-two-'));
+        const dest = path.join(dir, 'doc.pdf');
+        const { fn } = fakeFetch({ 'https://x/a.pdf': pdf() });
+        const both = await Promise.all([downloadPdf('https://x/a.pdf', dest, ctx(fn)), downloadPdf('https://x/a.pdf', dest, ctx(fn))]);
+        assert.deepStrictEqual(both.map((got) => got.bytes), [PDF_BYTES.length, PDF_BYTES.length]);
+        assert.ok(fs.readFileSync(dest).equals(PDF_BYTES));
+        assert.deepStrictEqual(fs.readdirSync(dir), ['doc.pdf']);
+    });
+
+    test('a second download that starts half way and breaks leaves the first one whole', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'packdocs-dl-late-'));
+        const dest = path.join(dir, 'doc.pdf');
+        const half = PDF_BYTES.length >> 1;
+        const feeds: ReadableStreamDefaultController<Uint8Array>[] = [];
+        const slow: Route = () => new Response(new ReadableStream<Uint8Array>({ start: (controller) => { feeds.push(controller); } }),
+            { status: 200, headers: { 'content-type': 'application/pdf' } });
+        const { fn } = fakeFetch({ 'https://x/slow.pdf': slow });
+        const until = async (reached: () => boolean, what: string): Promise<void> => {
+            for (let round = 0; round < 400 && !reached(); round++) {
+                await new Promise((resolve) => setTimeout(resolve, 5));
+            }
+            assert.ok(reached(), what);
+        };
+        const first = downloadPdf('https://x/slow.pdf', dest, ctx(fn));
+        await until(() => feeds.length === 1, 'the first download reads');
+        feeds[0].enqueue(new Uint8Array(PDF_BYTES.subarray(0, half)));
+        await until(() => fs.readdirSync(dir).some((name) => fs.statSync(path.join(dir, name)).size === half), 'its first half is on disk');
+        const second = downloadPdf('https://x/slow.pdf', dest, ctx(fn));
+        await until(() => feeds.length === 2, 'the second download reads');
+        feeds[1].enqueue(new Uint8Array(PDF_BYTES.subarray(0, 16)));
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        feeds[1].error(new Error('connection reset'));
+        await assert.rejects(second, /download of .* failed: connection reset/);
+        feeds[0].enqueue(new Uint8Array(PDF_BYTES.subarray(half)));
+        feeds[0].close();
+        assert.strictEqual((await first).bytes, PDF_BYTES.length);
+        assert.ok(fs.readFileSync(dest).equals(PDF_BYTES), 'the copy is the served bytes, without a hole');
+        assert.deepStrictEqual(fs.readdirSync(dir), ['doc.pdf']);
+    });
+
+    test('resolveDocument says what a web document is and takes its title and edition into the DocRef; nothing is downloaded or kept', async () => {
+        const { fn, calls } = fakeFetch(ARM_ROUTES);
         const doc = armDoc('ddi0553');
-        const out = await fetchDocument(doc, store, ctx(fn));
+        const out = await resolveDocument(doc, ctx(fn));
         assert.ok(out.ok, JSON.stringify(out));
         assert.strictEqual(out.resolver, 'arm.com');
-        assert.strictEqual(doc.path, path.join(dir, 'arm', 'ddi0553-latest', 'doc.pdf'));
-        assert.strictEqual(doc.cached, true);
+        assert.strictEqual(out.resolved.kind, 'pdf');
+        assert.strictEqual(out.resolved.downloadUrl, 'https://documentation-service.arm.com/static/699eb70d77ad5021756604d8');
+        assert.strictEqual(out.resolved.filename, 'DDI0553B_z_armv8m_arm.pdf');
         assert.strictEqual(doc.revision, 'B.z');
         assert.strictEqual(doc.format, 'pdf');
         assert.strictEqual(doc.title, 'Armv8-M Architecture Reference Manual');
         assert.deepStrictEqual(doc.arm, { docId: 'ddi0553', version: 'latest', resolvedVersion: 'bz', versionLabel: 'B.z' });
-        const record = JSON.parse(fs.readFileSync(path.join(dir, 'arm', 'ddi0553-latest', 'fetch.json'), 'utf-8'));
-        assert.strictEqual(record.downloadUrl, 'https://documentation-service.arm.com/static/699eb70d77ad5021756604d8');
-        assert.strictEqual(record.filename, 'DDI0553B_z_armv8m_arm.pdf');
-        assert.strictEqual(record.bytes, PDF_BYTES.length);
-
-        const fresh = store.annotate(armDoc('ddi0553'));
-        assert.strictEqual(fresh.cached, true);
-        assert.strictEqual(fresh.indexed, false, 'not extracted yet');
-        assert.strictEqual(fresh.revision, 'B.z');
-        assert.strictEqual(fresh.path, doc.path);
-        assert.strictEqual(fresh.title, 'Armv8-M Architecture Reference Manual');
+        assert.strictEqual(doc.path, undefined, 'no file: the document service downloads');
+        assert.strictEqual(doc.cached, false);
+        assert.ok(calls.every((call) => !call.url.includes('/static/')), 'the PDF itself was not asked for');
 
         const html = armDoc('ddi0000');
-        const h = await fetchDocument(html, store, ctx(fn));
-        assert.ok(!h.ok && /published as HTML on arm\.com \(HTMLPDF\)/.test(h.error));
+        const h = await resolveDocument(html, ctx(fn));
+        assert.ok(h.ok && h.resolved.kind === 'html', JSON.stringify(h));
         assert.strictEqual(html.format, 'html');
         assert.strictEqual(html.revision, 'r1p2');
-        assert.strictEqual(store.annotate(armDoc('ddi0000')).format, 'html', 'the outcome is remembered');
+        const answer = htmlOnlyOutcome(html, h.resolved, h.resolver);
+        assert.strictEqual(answer.error, 'arm/ddi0000-latest is published as HTML on arm.com (HTMLPDF); this version fetches PDFs only');
+        assert.strictEqual(answer.resolved, h.resolved, 'the reply names the document and its edition from it');
 
         const local: DocRef = { id: 'p/x', title: 'x', scope: 'device', source: 'pack', path: '/x.pdf', cached: false, indexed: false };
-        assert.ok(!(await fetchDocument(local, store, ctx(fn))).ok);
+        assert.deepStrictEqual(await resolveDocument(local, ctx(fn)), { ok: false, error: 'p/x is not a web document' });
     });
 });

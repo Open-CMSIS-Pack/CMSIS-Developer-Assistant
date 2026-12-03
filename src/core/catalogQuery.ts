@@ -34,8 +34,8 @@
  * request each; they are read for the listed entries only, in parallel, and
  * left out when they do not arrive in time. Web examples of a board that
  * share their name (one per pack release that ships the example) are told
- * apart by the pack each comes from, which only Arm's web catalog knows
- * (`WebOrigins`, `webCatalog.ts`). CMSIS Solution lists a pack's own
+ * apart by the pack CMSIS Solution names for each; one it names no pack
+ * for is listed with a note. CMSIS Solution lists a pack's own
  * examples only once the pack is installed, so the examples of a board whose
  * pack is not installed say so (`PackInstalled`), with the call that
  * installs it.
@@ -67,13 +67,15 @@ import {
     SolutionApiV2,
     textField,
 } from './solutionApi';
+import { SOLUTION_KINDS } from './solutionQuery';
 import { clipValue } from './textBudget';
 import { JsonObject, ToolError, ToolReply } from './toolResult';
-import type { CatalogBoardId } from './webCatalog';
 import { secondsText } from './windowHealth';
 
-/** What `cmsis_query` answers today; #41 adds `context` and `toolchain`. */
-export const QUERY_KINDS = ['boards', 'devices', 'examples'] as const;
+/** The kinds this module answers from the catalog of API version 2. */
+export const CATALOG_KINDS = ['boards', 'devices', 'examples'] as const;
+/** What `cmsis_query` answers: the catalog, and the kinds of API version 3 (`solutionQuery.ts`, #17, #41). */
+export const QUERY_KINDS = [...CATALOG_KINDS, ...SOLUTION_KINDS] as const;
 export type QueryKind = typeof QUERY_KINDS[number];
 
 /** The arguments of `cmsis_query`. */
@@ -89,6 +91,10 @@ export interface CatalogQuery {
     device?: string;
     /** Entries listed at most; default 20, at most 100. */
     limit?: number;
+    /** packs: all (default), installed, used, missing. */
+    scope?: 'all' | 'installed' | 'used' | 'missing';
+    /** packs used and missing: a context of the loaded solution. */
+    context?: string;
 }
 
 export const DEFAULT_LIMIT = 20;
@@ -100,14 +106,6 @@ const DESCRIPTION_TEXT_CHARS = 80;
 const DESCRIPTION_DATA_CHARS = 400;
 /** Devices of a board that `data` names at most. */
 const BOARD_DEVICES_LISTED = 8;
-/** How long Arm's web catalog may take to say which pack each of two web examples alike comes from. */
-export const WEB_ORIGINS_MS = 5_000;
-/**
- * Arm's web catalog asked for the pack each web example of a board comes
- * from, by the example's id (`webExampleOrigins` with a fetch function);
- * undefined when it did not answer within `ms`.
- */
-export type WebOrigins = (board: CatalogBoardId, ms: number) => Promise<ReadonlyMap<string, string> | undefined>;
 /** What a call answers while the extension's first list request still loads the catalog. */
 export const CATALOG_LOADING = 'the CMSIS Solution catalog is still loading (first request fetches Arm\'s web catalog); repeat the same cmsis_query call.';
 
@@ -382,36 +380,14 @@ function webTwins(drafts: readonly ApiDraft[]): ApiDraft[] {
     return web.filter((draft) => web.some((other) => other !== draft && named(other) === named(draft)));
 }
 
-/**
- * For listed web examples alike: the pack each comes from, from Arm's web
- * catalog (`web`), and the note when it could not tell. Nothing to ask
- * without twins, without a board, or without `web`.
- */
-async function twinOrigins(twins: readonly ApiDraft[], board: ApiBoard | undefined, web: WebOrigins | undefined,
-    clock: Clock, deadline: number): Promise<{ origins: ReadonlyMap<string, string>; notes: string[] }> {
-    if (twins.length === 0 || board === undefined || web === undefined) {
-        return { origins: new Map(), notes: [] };
+/** The note for listed web examples alike that CMSIS Solution names no pack for; none without such twins. */
+function unnamedTwinNotes(twins: readonly ApiDraft[]): string[] {
+    if (twins.length === 0) {
+        return [];
     }
-    const ms = Math.min(WEB_ORIGINS_MS, left(clock, deadline));
-    const id = board.id;
-    const answer = await web({ vendor: textField(id?.vendor) ?? textField(board.vendor) ?? '', name: textField(id?.name) ?? textField(board.name) ?? '',
-        revision: textField(id?.revision) ?? textField(board.revision) }, ms);
-    const origins = new Map<string, string>();
-    for (const draft of twins) {
-        const pack = answer?.get(keyOf(draft)) ?? answer?.get(keyOf(draft).toLowerCase());
-        if (pack !== undefined) {
-            origins.set(keyOf(draft), pack);
-        }
-    }
-    if (twins.every((draft) => origins.has(keyOf(draft)))) {
-        return { origins, notes: [] };
-    }
-    const names = [...new Set(twins.filter((draft) => !origins.has(keyOf(draft))).map((draft) => textField(draft.name) ?? keyOf(draft)))];
-    return {
-        origins,
-        notes: [`${names.join(', ')}: listed more than once by Arm's web catalog, one per pack release that ships the example; CMSIS Solution does not `
-            + `say which is which, and the web catalog did not tell ${answer === undefined ? `within ${secondsText(ms)}` : 'for these'}.`],
-    };
+    const names = [...new Set(twins.map((draft) => textField(draft.name) ?? keyOf(draft)))];
+    return [`${names.join(', ')}: listed more than once by Arm's web catalog, one per pack release that ships the example; CMSIS Solution names `
+        + 'no pack for them, so they cannot be told apart here.'];
 }
 
 /**
@@ -448,8 +424,7 @@ async function boardPackMissing(board: ApiBoard, drafts: readonly ApiDraft[], in
 }
 
 /** `examples`: the board and device by id, then their drafts, filtered by name, in the API's order. */
-async function listExamples(api: SolutionApiV2, query: CatalogQuery, clock: Clock, deadline: number, web?: WebOrigins,
-    installed?: PackInstalled): Promise<Listing> {
+async function listExamples(api: SolutionApiV2, query: CatalogQuery, clock: Clock, deadline: number, installed?: PackInstalled): Promise<Listing> {
     const what = 'cmsis_query {what:\'examples\'}';
     const boardWanted = textField(query.board);
     const deviceWanted = textField(query.device);
@@ -466,10 +441,11 @@ async function listExamples(api: SolutionApiV2, query: CatalogQuery, clock: Cloc
     const name = matcherOf(query.name);
     const matching = drafts.filter((draft) => nameMatches(name, draft));
     const shown = matching.slice(0, limitOf(query.limit));
-    const twins = await twinOrigins(webTwins(shown), board, web, clock, deadline);
+    // CMSIS Solution names the pack of a web example itself (#641): twins it names none for cannot be told apart.
+    const twinNotes = unnamedTwinNotes(webTwins(shown).filter((draft) => packText(draft.pack) === undefined));
     const entries = shown.map((draft): Entry => {
         const source = sourceOf(draft);
-        const pack = packText(draft.pack) ?? twins.origins.get(keyOf(draft));
+        const pack = packText(draft.pack);
         const type = textField(draft.draftType);
         const format = textField(draft.format);
         const description = textField(draft.description);
@@ -515,7 +491,7 @@ async function listExamples(api: SolutionApiV2, query: CatalogQuery, clock: Cloc
         header: `Examples and templates for ${target}${filterText([['name', query.name]])}`,
         total: matching.length,
         entries,
-        notes: [...twins.notes, ...examplesWebNote(errors, drafts.filter((draft) => sourceOf(draft) === 'web').length, board !== undefined), ...packNote],
+        notes: [...twinNotes, ...examplesWebNote(errors, drafts.filter((draft) => sourceOf(draft) === 'web').length, board !== undefined), ...packNote],
         next: `Create a project from one: cmsis_action {action:'create_solution', ${ownerArgs}, draft:'<id>', path:'<new project folder>'}.`,
         data,
     };
@@ -543,8 +519,7 @@ function errorNotes(errors: CatalogErrors | undefined): string[] {
  * `running`: the catalog is loading, the same call again finds it.
  * `installed` tells whether a board's pack is installed, for the examples.
  */
-export async function queryCatalog(api: SolutionApiV2, query: CatalogQuery, clock: Clock, deadline: number, web?: WebOrigins,
-    installed?: PackInstalled): Promise<ToolReply> {
+export async function queryCatalog(api: SolutionApiV2, query: CatalogQuery, clock: Clock, deadline: number, installed?: PackInstalled): Promise<ToolReply> {
     let listing: Listing;
     try {
         switch (query.what) {
@@ -555,10 +530,10 @@ export async function queryCatalog(api: SolutionApiV2, query: CatalogQuery, cloc
                 listing = await listDevices(api, query, clock, deadline);
                 break;
             case 'examples':
-                listing = await listExamples(api, query, clock, deadline, web, installed);
+                listing = await listExamples(api, query, clock, deadline, installed);
                 break;
             default:
-                throw new ToolError('INVALID_ARGUMENT', `cmsis_query not attempted: what must be one of ${QUERY_KINDS.join(', ')}.`);
+                throw new ToolError('INVALID_ARGUMENT', `cmsis_query not attempted: what must be one of ${CATALOG_KINDS.join(', ')}.`);
         }
     } catch (caught) {
         if (caught instanceof CatalogLoading) {

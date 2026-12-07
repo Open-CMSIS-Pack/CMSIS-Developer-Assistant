@@ -23,14 +23,14 @@ If the firmware is in a free run and you need to know where it is:
 
 1. `pause_execution` — DAP pause, halts the CPU without ending the session.
 2. `get_call_stack` — full frames with `frameId` per entry.
-3. `read_core_registers` for PC / LR / SP, then `get_frame_variables` for a specific frame.
+3. `read_core_registers` for PC / LR / SP, then `get_variables_values` with a `frameId` for a specific frame.
 4. `continue_execution` to resume — or set a breakpoint at the location of interest and continue.
 
 ### When the Target Hits a HardFault
 
-1. Call `diagnose_fault` for the whole first pass (or `get_fault_info` for the decoded registers alone).
+1. Call `diagnose_fault` for the whole first pass; its `Fault registers:` block decodes the status registers bit by bit.
 2. Check the call stack with `get_call_stack` to find where the fault occurred. Capture a `frameId` of interest.
-3. `get_frame_variables` at that `frameId` to see locals at the fault site.
+3. `get_variables_values` at that `frameId` to see locals at the fault site.
 4. Common causes:
    - DACCVIOL/IACCVIOL: Null pointer dereference or MPU violation
    - PRECISERR with BFARVALID: Read/write to invalid peripheral address (check BFAR)
@@ -93,10 +93,9 @@ When a `step_*` does not stop in time, the server tries a recovery pause and rep
 | `read_memory` | Read a range of bytes from target memory (hex/ASCII dump) |
 | `read_core_registers` | Read all Cortex-M core registers (R0–R15, xPSR, MSP, PSP, CONTROL, FAULTMASK, BASEPRI, PRIMASK) |
 | `read_peripheral_register` | Read peripheral registers via SVD data or memory fallback |
-| `get_fault_info` | Decode CFSR/HFSR/BFAR/MMFAR/DFSR/AFSR |
-| `diagnose_fault` | One-call triage: fault registers, stacked frame, top frames, resolved address, hypotheses |
-| `lookup_peripheral` / `lookup_register` | SVD queries without a session or target access: register map, address → register, bit fields |
+| `diagnose_fault` | One-call triage: CFSR/HFSR/DFSR/AFSR decoded bit by bit with BFAR/MMFAR, stacked frame, top frames, resolved address, hypotheses |
+| `lookup_peripheral` | SVD queries without a session or target access: register map, address → register, the bit fields of one register (`register`) |
 | `get_device_info` | Debug session info (target, GDB server, program, cbuild-run reference) |
 | `get_call_stack` | Full DAP stackTrace with frame IDs |
 | `get_threads` | DAP threads / RTOS tasks |
-| `get_frame_variables` | Variables at a specific frame ID (walk the stack without changing the active editor frame) |
+| `get_variables_values` with `frameId` | Variables at a specific frame ID (walk the stack without changing the active editor frame) |

@@ -43,6 +43,33 @@ export const PART_RELATION = 'has_part';
 const ANCESTOR_RELATIONS = ['part_of', 'has_core'];
 const ANCESTOR_DEPTH = 6;
 /**
+ * The relations of a read link: an edge that no unit states. A model read
+ * it out of the text of a unit, and the edge's `qual` holds the quote. A
+ * read link is a pointer and never acts like a stated relation: the search
+ * reads none of these names, and `neighbours()` lists them after the
+ * stated relations. An older core index, a pack's index and the workspace
+ * index have none.
+ *
+ * The order is that of their use to a reader, and `neighbours()` lists
+ * them in it: the general text that a unit details, what it builds on,
+ * the tool it tells its reader to run, what it is about, what to read with
+ * it, and last the entity that it only takes as its example.
+ */
+export const READ_RELATIONS: readonly string[] = ['details', 'builds_on', 'uses', 'about', 'see_also', 'example'];
+
+/** 0 for a stated relation; for a read link its place in `READ_RELATIONS`, from 1. The first sort key of a node's relations. */
+export function readRank(relation: string): number {
+    return READ_RELATIONS.indexOf(relation) + 1;
+}
+
+/** `readRank` of `e.rel` in SQL; the names are fixed words, so no value of an index reaches the statement. */
+const READ_RANK_SQL = `CASE e.rel ${READ_RELATIONS.map((name, i) => `WHEN '${name}' THEN ${i + 1}`).join(' ')} ELSE 0 END`;
+
+/** The relations of one node in the order `neighbours()` lists them: the stated ones by name, then the read links. */
+function inRelationOrder(counts: { relation: string; count: number }[]): { relation: string; count: number }[] {
+    return counts.sort((a, b) => readRank(a.relation) - readRank(b.relation) || a.relation.localeCompare(b.relation));
+}
+/**
  * Words of a question that say nothing about the subject. With any word
  * allowed to match, they lift short units that happen to hold many of them.
  * `no` and `not` stay: they carry the meaning of an error message.
@@ -100,6 +127,12 @@ export interface Neighbour {
     type?: string;
     title?: string;
     summary?: string;
+    /**
+     * Of a read link, when asked for: the places in the two texts that back
+     * it. `here` is in the text of the node whose relation this is, `there`
+     * in the neighbour's; one of the two can be missing.
+     */
+    quote?: { here?: string; there?: string };
 }
 
 type SqliteModule = typeof import('node:sqlite');
@@ -192,7 +225,10 @@ export interface KnowledgeReader {
     relationCounts(): { relation: string; count: number }[];
     assetCounts(): Map<string, number>;
     assetsOf(id: string): Array<{ id: string; path: string }>;
-    neighbours(id: string, relation: string | undefined, limit: number): { neighbours: Neighbour[]; total: number };
+    /** One hop from `id`, at most `limit`; `total` counts all. With `quotes`, a read link carries the quotes that back it. */
+    neighbours(id: string, relation: string | undefined, limit: number, quotes?: boolean): { neighbours: Neighbour[]; total: number };
+    /** How many relations of `id` each relation has, in both directions, in the order `neighbours()` lists them; they add up to its `total`. */
+    relationCountsOf(id: string): { relation: string; count: number }[];
 }
 
 /** One index file of a set: where it is and what it is called (`base`, `Vendor::Pack@1.0.0`, `workspace`). */
@@ -461,28 +497,47 @@ export class KnowledgeIndex implements KnowledgeReader {
     }
 
     /**
-     * One hop from `id`, knowledge units before entities, at most `limit`
-     * of them; `total` counts all.
+     * One hop from `id`, at most `limit` of them; `total` counts all. Stated
+     * relations come before read links, so that a read link never takes
+     * the place of a stated one among the first `limit`. The stated ones
+     * have knowledge units before entities; the read links follow in the
+     * order of `READ_RELATIONS`.
+     *
+     * With `quotes`, a read link carries what its `qual` holds: `quote`, a
+     * place in the text of the edge's source, and `other`, one in the text
+     * of its target. A `qual` that is no JSON object, or holds something
+     * else, gives no quote; a stated relation never has one.
      */
-    neighbours(id: string, relation: string | undefined, limit: number): { neighbours: Neighbour[]; total: number } {
+    neighbours(id: string, relation: string | undefined, limit: number, quotes = false): { neighbours: Neighbour[]; total: number } {
         const where = `(e.src = ?1 OR e.dst = ?1)${relation === undefined ? '' : ' AND e.rel = ?2'}`;
         const args = relation === undefined ? [id] : [id, relation];
         const total = Number(this.db.prepare(`SELECT count(*) AS n FROM edges e WHERE ${where}`).get(...args)?.n ?? 0);
+        const quoted = (key: string): string => `CASE WHEN ${READ_RANK_SQL} > 0 AND json_valid(e.qual) THEN json_extract(e.qual, '$.${key}') END`;
         const rows = this.db.prepare(
             `SELECT e.rel AS rel, e.src AS src, e.dst AS dst, n.kind AS kind, n.type AS type, n.title AS title, n.summary AS summary
+                 ${quotes ? `, ${quoted('quote')} AS quote, ${quoted('other')} AS other` : ''}
              FROM edges e LEFT JOIN nodes n ON n.id = CASE WHEN e.src = ?1 THEN e.dst ELSE e.src END
              WHERE ${where}
-             ORDER BY CASE WHEN n.kind = 'knowledge' THEN 0 ELSE 1 END, e.rel, n.id
+             ORDER BY ${READ_RANK_SQL}, CASE WHEN n.kind = 'knowledge' THEN 0 ELSE 1 END, e.rel, n.id
              LIMIT ${Math.max(1, Math.floor(limit))}`).all(...args);
         const neighbours = rows.map((row): Neighbour => {
             const outgoing = text(row.src) === id;
+            // `quote` is a place in the source's text, `other` one in the target's.
+            const here = text(outgoing ? row.quote : row.other);
+            const there = text(outgoing ? row.other : row.quote);
             return {
                 relation: text(row.rel), direction: outgoing ? 'out' : 'in', id: outgoing ? text(row.dst) : text(row.src),
                 ...(text(row.kind) ? { kind: text(row.kind) } : {}), ...(text(row.type) ? { type: text(row.type) } : {}),
                 ...(text(row.title) ? { title: text(row.title) } : {}), ...(text(row.summary) ? { summary: text(row.summary) } : {}),
+                ...(here || there ? { quote: { ...(here ? { here } : {}), ...(there ? { there } : {}) } } : {}),
             };
         });
         return { neighbours, total };
+    }
+
+    relationCountsOf(id: string): { relation: string; count: number }[] {
+        return inRelationOrder(this.db.prepare('SELECT rel, count(*) AS n FROM edges WHERE src = ?1 OR dst = ?1 GROUP BY rel').all(id)
+            .map((row) => ({ relation: text(row.rel), count: Number(row.n ?? 0) })));
     }
 }
 
@@ -703,13 +758,23 @@ class MemberView implements KnowledgeReader {
         return this.each((index) => index.assetsOf(id));
     }
 
-    neighbours(id: string, relation: string | undefined, limit: number): { neighbours: Neighbour[]; total: number } {
-        const parts = this.members.map((member) => member.index.neighbours(id, relation, limit));
+    neighbours(id: string, relation: string | undefined, limit: number, quotes = false): { neighbours: Neighbour[]; total: number } {
+        const parts = this.members.map((member) => member.index.neighbours(id, relation, limit, quotes));
         const total = parts.reduce((sum, part) => sum + part.total, 0);
         const all = parts.flatMap((part) => part.neighbours);
+        // The order of one index, over the lists of all: stated relations, units before entities, then the read links by their rank.
         const rank = (n: Neighbour): number => (n.kind === 'knowledge' ? 0 : 1);
-        const neighbours = all.sort((a, b) => rank(a) - rank(b) || a.relation.localeCompare(b.relation) || a.id.localeCompare(b.id)).slice(0, limit);
+        const neighbours = all.sort((a, b) => readRank(a.relation) - readRank(b.relation) || rank(a) - rank(b)
+            || a.relation.localeCompare(b.relation) || a.id.localeCompare(b.id)).slice(0, limit);
         return { neighbours, total };
+    }
+
+    relationCountsOf(id: string): { relation: string; count: number }[] {
+        const sums = new Map<string, number>();
+        for (const entry of this.each((index) => index.relationCountsOf(id))) {
+            sums.set(entry.relation, (sums.get(entry.relation) ?? 0) + entry.count);
+        }
+        return inRelationOrder([...sums].map(([relation, count]) => ({ relation, count })));
     }
 }
 

@@ -28,21 +28,28 @@ import { PickerCancelled, type IDebugConfigurationManager } from '../utils/debug
 import { REDACTION_NOTICE } from '../utils/secretRedaction';
 import { FRAME_FOCUS_WAIT_MS, type StopWaitResult } from '../utils/sessionStateTracker';
 import { HardwareTimeoutError } from '../utils/timeout';
-import { activeCbuildRunFile, GET_CBUILD_RUN_FILE, type SolutionCommands } from '../utils/solutionQueries';
+import type { ApiConvertResult, SolutionApi } from '../core/solutionApi';
+import { activeCbuildRunFile, type SolutionSource } from '../utils/solutionQueries';
 import { LOCKUP_NOTE, wedgeHint } from '../core/probeWedge';
 import { renderResetOutcome, ResetOutcomeView } from '../core/resetAssist';
 import { ErrorCode, ToolError, ToolText, errorDetail, isToolReply, textOf } from '../core/toolResult';
 import { ProblemInput, ProblemJournal, problemJournal, problemJson } from '../core/problemJournal';
 import { renderProblemsBlock, runJournaled } from '../core/problemFeed';
 import type { HandlerHost, ToolEnvironment } from '../handler/host';
+import { cancelPendingLaunches, pendingStartLines, pendingStartsNote, startsToTakeOver } from '../handler/pendingStarts';
+import type { SolutionFileAnswer } from '../core/solutionAnswers';
 import { isAddressLiteral, sideEffectOf } from '../handler/targetText';
 import type { GdbPortHolder } from '../core/gdbPortGuard';
+import { FLASH_MIN_WAIT_MS } from '../core/flashController';
 import { GdbPortReservations } from '../core/gdbPortReservations';
+import { FENCE_MARGIN_MS, MIN_PROGRAM_MS } from '../handler/flashTool';
 import { CmsisJobTracker } from '../cmsisJobTracker';
 import type { JobDiagnosis } from '../core/cmsisTasks';
 import { runInCallContext } from '../core/callContext';
-import { FakeExecution, FakeTasks, FixtureTask, ManualClock, workspaceTasks } from './cmsisTaskFixtures';
+import { attachRunOutput } from '../runOutputCapture';
+import { FakeExecution, FakeShell, FakeTasks, FixtureTask, ManualClock, workspaceTasks } from './cmsisTaskFixtures';
 import { MockSerial, mockSerial } from './serialFixtures';
+import { standInsFor } from './solutionStandIns';
 
 /**
  * The debugging handler against a scripted executor. The handler's host is
@@ -186,6 +193,11 @@ class ScriptedExecutor {
     stopDebugging: IDebuggingExecutor['stopDebugging'] = async (...args) => {
         this.note('stopDebugging', ...args);
     };
+    /** Whether the cancel of a pending start goes out: as the executor does, only while no session is listed. */
+    cancelPendingStarts: IDebuggingExecutor['cancelPendingStarts'] = async () => {
+        this.note('cancelPendingStarts');
+        return !this.session;
+    };
     restart: IDebuggingExecutor['restart'] = async () => {
         this.moves.push('restart');
         this.note('restart');
@@ -297,7 +309,6 @@ class ScriptedExecutor {
     };
     readCycleCounter: IDebuggingExecutor['readCycleCounter'] = async () => ({ cycles: 0, enabledNow: false, present: true });
     readPeripheralRegister: IDebuggingExecutor['readPeripheralRegister'] = async () => 'peripheral text';
-    getFaultInfo: IDebuggingExecutor['getFaultInfo'] = async () => 'fault text';
     readFaultRegisters: IDebuggingExecutor['readFaultRegisters'] = async () =>
         ({ CFSR: 0x00008200, HFSR: 0x40000000, DFSR: 0, MMFAR: 0, BFAR: 0x60000000, AFSR: 0 });
     readExceptionFrame: IDebuggingExecutor['readExceptionFrame'] = async (sp, ms) => {
@@ -352,7 +363,14 @@ class HostedHandler extends DebuggingHandler {
 
     protected host(): HandlerHost {
         // No GDB port is taken unless a test says so: the bind test would see whatever listens on this machine.
-        return { ...super.host(), gdbPortHolder: async () => undefined, reserveGdbPort: () => ({ adopt: () => undefined, release: () => undefined }), ...this.replaced };
+        return {
+            ...super.host(),
+            gdbPortHolder: async () => undefined,
+            reserveGdbPort: (port) => ({ port, pending: false, superseded: false, adopt: () => undefined, release: () => undefined }),
+            pendingGdbStarts: () => [],
+            debugTaskErrors: () => 'prompt',
+            ...this.replaced,
+        };
     }
 }
 
@@ -416,7 +434,7 @@ async function journaled(callId: string, run: () => Promise<ToolText>): Promise<
 }
 
 /** The text of a call that ends with a reply of the given status. */
-async function replyAnswer(pending: Promise<ToolText>, status: 'running' | 'timeout'): Promise<string> {
+async function replyAnswer(pending: Promise<ToolText>, status: 'ok' | 'running' | 'timeout'): Promise<string> {
     const answered = await pending;
     assert.ok(typeof answered === 'object' && answered.status === status, `expected status ${status}, got ${JSON.stringify(answered)}`);
     return answered.text;
@@ -430,9 +448,12 @@ function frames(count: number): StackFrame[] {
     return Array.from({ length: count }, (_, level) => ({ name: `fn${level}`, source: `/w/f${level}.c`, line: level + 1, frameId: 1000 + level }));
 }
 
-/** Register stand-ins for CMSIS Solution commands; dispose the result afterwards. */
+/**
+ * Stand-ins for the CMSIS Solution extension, by the ids of its commands: the actions are registered as commands, the
+ * getters (`cmsis-csolution.getSolutionFile`, ...) are served as its API version 3. Dispose the result afterwards.
+ */
 function standIns(handlers: Record<string, (...args: unknown[]) => unknown>): vscode.Disposable {
-    return vscode.Disposable.from(...Object.entries(handlers).map(([id, run]) => vscode.commands.registerCommand(id, run)));
+    return standInsFor(handlers);
 }
 
 suite('DebuggingHandler', () => {
@@ -901,13 +922,13 @@ suite('DebuggingHandler', () => {
             x.stopped = false;
             x.sessionStatus = status('unresponsive');
             x.activeSession = { configuration: { request: 'attach' } };
-            const attached = await refusalOf(handlerFor(x).handleGetFaultInfo(), 'PROBE_WEDGED');
-            assert.ok(attached.hint?.includes('cmsis_action detach, then cmsis_action attach reconnects without a reset (pyOCD lets the target run while detached and halts it on attach); then get_fault_info.'),
+            const attached = await refusalOf(handlerFor(x).handleDiagnoseFault(), 'PROBE_WEDGED');
+            assert.ok(attached.hint?.includes('cmsis_action detach, then cmsis_action attach reconnects without a reset (pyOCD lets the target run while detached and halts it on attach); then diagnose_fault.'),
                 attached.hint);
             x.activeSession = { configuration: { request: 'launch' } };
             const launched = await refusalOf(handlerFor(x).handleDiagnoseFault(), 'PROBE_WEDGED');
             assert.ok(launched.hint?.includes('ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, '
-                + 'pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and get_fault_info.'), launched.hint);
+                + 'pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and diagnose_fault.'), launched.hint);
             assert.ok(!launched.hint?.includes('cmsis_action detach, then'), launched.hint);
         });
     });
@@ -1803,11 +1824,11 @@ suite('DebuggingHandler', () => {
             assert.ok(some.includes('  count: 3 (int)\n') && some.endsWith(`struct members that are not top-level locals.\n${unread}\n`), some);
 
             x.getVariablesForFrame = async () => ({ scopes: localScope, skipped: ['Registers'] });
-            assert.strictEqual(await textAnswer(h.handleGetFrameVariables({ frameId: 12 })),
+            assert.strictEqual(await textAnswer(h.handleGetVariables({ frameId: 12 })),
                 `Variables for frameId=12:\n==========\n\nLocal:\n  count: 3 (int)\n\n${unread}\n`);
-            assert.strictEqual(await textAnswer(h.handleGetFrameVariables({ frameId: 12, variableNames: ['xpsr'] })),
+            assert.strictEqual(await textAnswer(h.handleGetVariables({ frameId: 12, variableNames: ['xpsr'] })),
                 `None of the requested variables are in scope at frameId=12: xpsr.\n${unread}`);
-            assert.ok(!(await textAnswer(h.handleGetFrameVariables({ frameId: 12, variableNames: ['count'] }))).includes('not read here'));
+            assert.ok(!(await textAnswer(h.handleGetVariables({ frameId: 12, variableNames: ['count'] }))).includes('not read here'));
         });
 
         test('the variable tools need a focused frame and scopes', async () => {
@@ -1829,7 +1850,7 @@ suite('DebuggingHandler', () => {
             x.getVariablesForFrame = x.getVariables;
             const h = handlerFor(x, focusedOn(7));
             for (const reply of [await textAnswer(h.handleListVariableNames({})), await textAnswer(h.handleGetVariables({})),
-                await textAnswer(h.handleGetFrameVariables({ frameId: 12 }))]) {
+                await textAnswer(h.handleGetVariables({ frameId: 12 }))]) {
                 assert.ok(reply.includes('Registers: not read here'), reply);
                 assert.ok(reply.includes('read_core_registers'), reply);
             }
@@ -1891,11 +1912,11 @@ suite('DebuggingHandler', () => {
         test('frame variables use the given frame', async () => {
             const x = new ScriptedExecutor();
             const h = handlerFor(x, focusedOn(undefined));
-            assert.strictEqual(await textAnswer(h.handleGetFrameVariables({ frameId: 12 })), 'No variable scopes available for frameId=12.');
+            assert.strictEqual(await textAnswer(h.handleGetVariables({ frameId: 12 })), 'No variable scopes available for frameId=12.');
             x.getVariablesForFrame = async () => ({ scopes: localScope });
-            assert.strictEqual(await textAnswer(h.handleGetFrameVariables({ frameId: 12, variableNames: ['zz'] })),
+            assert.strictEqual(await textAnswer(h.handleGetVariables({ frameId: 12, variableNames: ['zz'] })),
                 'None of the requested variables are in scope at frameId=12: zz.');
-            assert.ok((await textAnswer(h.handleGetFrameVariables({ frameId: 12 }))).startsWith('Variables for frameId=12:\n==========\n\nLocal:\n  count: 3 (int)'));
+            assert.ok((await textAnswer(h.handleGetVariables({ frameId: 12 }))).startsWith('Variables for frameId=12:\n==========\n\nLocal:\n  count: 3 (int)'));
         });
     });
 
@@ -2134,10 +2155,9 @@ suite('DebuggingHandler', () => {
                 + 'To time a region: read here, continue_execution / wait_for_stop to the end point, read again, subtract (mod 2^32).');
         });
 
-        test('peripheral registers and fault info pass the executor text through', async () => {
+        test('peripheral registers pass the executor text through', async () => {
             const x = new ScriptedExecutor();
             assert.strictEqual(await textAnswer(handlerFor(x).handleReadPeripheralRegister({ peripheral: 'RCC' })), 'peripheral text');
-            assert.strictEqual(await textAnswer(handlerFor(x).handleGetFaultInfo()), 'fault text');
         });
     });
 
@@ -2167,18 +2187,15 @@ suite('DebuggingHandler', () => {
             assert.deepStrictEqual(y.argsOf('getCallStack'), [[undefined, 5, 4000]]);
         });
 
-        test('a wedged probe is the answer of get_fault_info and diagnose_fault, not a partial diagnosis (#3)', async () => {
+        test('a wedged probe is the answer of diagnose_fault, not a partial diagnosis (#3)', async () => {
             const wedged = new ToolError('PROBE_WEDGED', 'Memory reads fail and the debug port does not answer (DHCSR at 0xE000EDF0 unreadable: E01).',
                 wedgeHint('launch'));
             const x = new ScriptedExecutor();
-            x.getFaultInfo = async () => {
-                throw wedged;
-            };
             x.readFaultRegisters = async () => {
                 throw wedged;
             };
-            assert.strictEqual((await refusalOf(handlerFor(x).handleGetFaultInfo(), 'PROBE_WEDGED')).message, wedged.message);
             const diagnosed = await refusalOf(handlerFor(x).handleDiagnoseFault(), 'PROBE_WEDGED');
+            assert.strictEqual(diagnosed.message, wedged.message);
             assert.strictEqual(diagnosed.hint, wedgeHint('launch'));
             assert.deepStrictEqual(x.argsOf('readCoreRegisters'), [], 'nothing is read after the wedge');
 
@@ -2196,15 +2213,14 @@ suite('DebuggingHandler', () => {
                 'an unreadable frame still degrades to a note');
         });
 
-        test('a core in lockup says so in get_fault_info and diagnose_fault (#3)', async () => {
+        test('a core in lockup says so in diagnose_fault (#3)', async () => {
             const x = new ScriptedExecutor();
             x.debugPort = { readable: true, dhcsr: 0x000b0003 };
-            assert.strictEqual(await textAnswer(handlerFor(x).handleGetFaultInfo()), `fault text\n${LOCKUP_NOTE}\n`);
             const diagnosis = await textAnswer(handlerFor(x).handleDiagnoseFault());
             assert.ok(diagnosis.includes(`\nLockup: ${LOCKUP_NOTE}\n`), diagnosis);
             x.debugPort = { readable: false, timedOut: true, cause: 'timed out' };
-            assert.strictEqual(await textAnswer(handlerFor(x).handleGetFaultInfo()), 'fault text', 'an unreadable DHCSR adds nothing');
-            assert.strictEqual(x.argsOf('probeDebugPort').length, 3);
+            assert.ok(!(await textAnswer(handlerFor(x).handleDiagnoseFault())).includes('Lockup: '), 'an unreadable DHCSR adds nothing');
+            assert.strictEqual(x.argsOf('probeDebugPort').length, 2);
         });
 
         test('an EXC_RETURN in LR reads the stacked frame', async () => {
@@ -2299,12 +2315,19 @@ suite('DebuggingHandler', () => {
             assert.ok((await textAnswer(h.handleLookupPeripheral({ svdFile: FIXTURE_SVD }))).startsWith('TESTDEVICE: 5 peripherals'));
         });
 
-        test('lookup_register names what is missing', async () => {
+        test('lookup_peripheral with a register: the one register, and what is missing', async () => {
             const h = handlerFor(new ScriptedExecutor());
-            assert.strictEqual(await textAnswer(h.handleLookupRegister({ svdFile: FIXTURE_SVD, peripheral: 'RCC', register: 'CRX' })),
+            assert.strictEqual(await textAnswer(h.handleLookupPeripheral({ svdFile: FIXTURE_SVD, name: 'RCC', register: 'CRX' })),
                 'Register \'CRX\' is not in RCC. Did you mean: CR?\nCall lookup_peripheral { name: \'RCC\' } for its register map.');
-            assert.ok((await textAnswer(h.handleLookupRegister({ svdFile: FIXTURE_SVD, peripheral: 'rcc', register: 'cr' }))).startsWith('=== RCC.CR @ 0x40023800'));
-            const missing = await textAnswer(h.handleLookupRegister({ svdFile: '/nonexistent/device.svd', peripheral: 'RCC', register: 'CR' }));
+            assert.ok((await textAnswer(h.handleLookupPeripheral({ svdFile: FIXTURE_SVD, name: 'rcc', register: 'cr' }))).startsWith('=== RCC.CR @ 0x40023800'));
+            assert.strictEqual(await textAnswer(h.handleLookupPeripheral({ svdFile: FIXTURE_SVD, name: 'RCX', register: 'CR' })),
+                'Peripheral \'RCX\' is not in the SVD of TESTDEVICE. Did you mean: RCC?\nCall lookup_peripheral without name for the full list.');
+            assert.strictEqual(await textAnswer(h.handleLookupPeripheral({ svdFile: FIXTURE_SVD, register: 'CR' })),
+                'register needs name, the peripheral it belongs to: lookup_peripheral { name: \'RCC\', register: \'APB1ENR\' }. '
+                + 'address alone finds the register at an address.');
+            assert.ok((await textAnswer(h.handleLookupPeripheral({ svdFile: FIXTURE_SVD, address: '0x40023800', register: 'CR' }))).startsWith('0x40023800 = RCC.CR'),
+                'an address is answered as before, with or without register');
+            const missing = await textAnswer(h.handleLookupPeripheral({ svdFile: '/nonexistent/device.svd', name: 'RCC', register: 'CR' }));
             // The lookup normalises the path, so Windows reports it with backslashes.
             assert.ok(missing.startsWith(`No SVD file found for a lookup.\nTried:\n  - svdFile ${path.normalize('/nonexistent/device.svd')} (not found)`), missing);
             assert.ok(missing.endsWith('Pass svdFile (the device .svd from the DFP; ${CMSIS_PACK_ROOT} is expanded), '
@@ -2319,7 +2342,7 @@ suite('DebuggingHandler', () => {
             x.readFaultRegisters = async () => ({ CFSR: 0x00008200, HFSR: 0x40000000, DFSR: 0, MMFAR: 0, BFAR: 0x40023800, AFSR: 0 });
             const h = handlerFor(x);
             assert.ok((await textAnswer(h.handleLookupPeripheral())).startsWith('TESTDEVICE: 5 peripherals'));
-            assert.ok((await textAnswer(h.handleLookupRegister({ peripheral: 'RCC', register: 'CR' }))).startsWith('=== RCC.CR @ 0x40023800'));
+            assert.ok((await textAnswer(h.handleLookupPeripheral({ name: 'RCC', register: 'CR' }))).startsWith('=== RCC.CR @ 0x40023800'));
             const diagnosis = await textAnswer(h.handleDiagnoseFault());
             assert.ok(diagnosis.includes('\nFault address (BFAR): 0x40023800 = RCC.CR ('), diagnosis);
             assert.ok(!diagnosis.includes('no SVD found'), diagnosis);
@@ -2338,7 +2361,7 @@ suite('DebuggingHandler', () => {
             assert.strictEqual(cut[1], '  # 0  fn0  @ /w/f0.c:1 [frameId=1000]');
             assert.strictEqual(cut[20], '  #19  fn19  @ /w/f19.c:20 [frameId=1019]');
             assert.deepStrictEqual(cut.slice(21), ['  … 5 more frames — pass levels to see all', '',
-                'Tip: use get_frame_variables with a frameId to inspect variables of a specific frame.']);
+                'Tip: get_variables_values { frameId } reads the variables of one of these frames.']);
             assert.deepStrictEqual(x.argsOf('getCallStack'), [[2, 50, undefined]]);
             const all = (await textAnswer(handlerFor(x).handleGetCallStack({ levels: 30 }))).split('\n');
             assert.strictEqual(all.length, 1 + 25 + 2);
@@ -2346,7 +2369,7 @@ suite('DebuggingHandler', () => {
             x.getCallStack = async () => [{ name: 'Reset_Handler' }];
             assert.strictEqual(await textAnswer(handlerFor(x).handleGetCallStack({})),
                 'Call stack (1 frame):\n  # 0  Reset_Handler  @ <no source>:?\n\n'
-                + 'Tip: use get_frame_variables with a frameId to inspect variables of a specific frame.');
+                + 'Tip: get_variables_values { frameId } reads the variables of one of these frames.');
             x.getCallStack = async () => [];
             assert.strictEqual(await textAnswer(handlerFor(x).handleGetCallStack({})), 'No stack frames available.');
         });
@@ -2495,10 +2518,126 @@ suite('DebuggingHandler', () => {
             SerialPortMock.binding.reset();
         });
 
+        test('session status names the active target set and the declared ones under the active solution (#141)', async () => {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cda-status-target-'));
+            try {
+                const file = path.join(dir, 'App.csolution.yml');
+                fs.writeFileSync(file, 'solution: {target-types: [{type: STM32F407VGTx, target-set: [{set: console}, {set: file-io}]}, {type: FVP}]}\n');
+                const x = new ScriptedExecutor();
+                x.sessionStatus = status('no-session', { sessionName: null, sessionType: null, configurationName: null });
+                let solution: SolutionFileAnswer | undefined = { active: true, file };
+                let target: () => Promise<{ active?: string; declared?: string[] } | undefined> = async () => ({ active: 'STM32F407VGTx@console', declared: ['STM32F407VGTx@console', 'STM32F407VGTx@file-io', 'FVP'] });
+                const host: Partial<HandlerHost> = {
+                    workspaceFolders: () => [{ uri: vscode.Uri.file(dir), name: 'app', index: 0 }],
+                    activeSolution: async () => solution,
+                    activeTarget: () => target(),
+                };
+                const lines = async (): Promise<string[]> => (await textAnswer(handlerFor(x, host).handleGetSessionStatus())).split('\n');
+                const listed = await lines();
+                const at = listed.findIndex((line) => line.startsWith('Active solution: '));
+                assert.strictEqual(listed[at + 1], 'Active target: STM32F407VGTx@console (declared: STM32F407VGTx@console, STM32F407VGTx@file-io, FVP)', 'right under the solution');
+
+                // CMSIS Solution 1.72.0 names the active one only: the declared ones are the csolution file's.
+                target = async () => ({ active: 'STM32F407VGTx@file-io' });
+                assert.ok((await lines()).includes('Active target: STM32F407VGTx@file-io (declared: STM32F407VGTx@console, STM32F407VGTx@file-io, FVP)'));
+                target = async () => undefined;
+                assert.ok(!(await lines()).some((line) => line.startsWith('Active target:')), 'no answer, no line');
+                target = async () => { throw new Error('boom'); };
+                assert.ok((await lines()).some((line) => line.startsWith('Active solution: ')), 'the solution line does not depend on it');
+                target = async () => ({ active: 'FVP' });
+                solution = { active: false };
+                assert.ok(!(await lines()).some((line) => line.startsWith('Active target:')), 'no active solution, no target');
+            } finally {
+                fs.rmSync(dir, { recursive: true, force: true });
+            }
+        });
+
+        test('session status names the solution the window has active, in every state, asked while the session is probed (#124)', async () => {
+            const folder = vscode.Uri.file('/w/blinky');
+            const file = path.join(folder.fsPath, 'Blinky.csolution.yml');
+            const named = `Active solution: ${file} (workspace folder ${folder.fsPath})`;
+            const x = new ScriptedExecutor();
+            x.getDiagnostics = () => ({ serverVersion: '1.2.3', liveSessionCount: 0, liveSessionNames: [], hasVscodeActiveSession: false });
+            let answer: () => Promise<SolutionFileAnswer | undefined> = async () => ({ active: true, file });
+            const host: Partial<HandlerHost> = {
+                workspaceFolders: () => [{ uri: folder, name: 'blinky', index: 0 }],
+                activeSolution: () => answer(),
+            };
+            const lines = async (): Promise<string[]> => (await textAnswer(handlerFor(x, host).handleGetSessionStatus())).split('\n');
+
+            x.sessionStatus = status('no-session', { sessionName: null, sessionType: null, configurationName: null });
+            const idle = await lines();
+            assert.deepStrictEqual(idle.slice(-3), [
+                'Diagnostics: serverVersion=1.2.3, liveSessionsInThisWindow=0, vscodeActiveDebugSession=undefined',
+                named,
+                idle[idle.length - 1],
+            ], 'after the diagnostics, before the hint');
+            assert.ok(idle[idle.length - 1].startsWith('Hint: no debug session is running'), idle.join('\n'));
+            x.sessionStatus = status('stopped');
+            assert.ok((await lines()).includes(named), 'an active solution and a debug session are different things');
+
+            answer = async () => ({ active: false });
+            assert.ok((await lines()).includes('Active solution: none in this VS Code window'));
+            answer = async () => undefined;
+            assert.ok(!(await lines()).some((line) => line.startsWith('Active solution:')), 'no answer, no line');
+            answer = async () => {
+                throw new Error('boom');
+            };
+            assert.ok((await lines())[0].startsWith('State: stopped'), 'the status never fails for the solution line');
+
+            // The question goes out before the probe and is still open while the probe runs.
+            const order: string[] = [];
+            let answered = false;
+            answer = async () => {
+                order.push('solution asked');
+                await delay(50);
+                answered = true;
+                return { active: true, file };
+            };
+            x.getSessionStatus = async () => {
+                order.push(answered ? 'probe after the answer' : 'probe while asking');
+                return x.sessionStatus;
+            };
+            assert.ok((await lines()).includes(named));
+            assert.deepStrictEqual(order, ['solution asked', 'probe while asking']);
+        });
+
+        test('a getSolutionFile that stalls holds up no status: the probe and a short grace, then the last known solution (#124)', async () => {
+            const folder = vscode.Uri.file('/w/blinky');
+            const file = path.join(folder.fsPath, 'Blinky.csolution.yml');
+            const x = new ScriptedExecutor();
+            x.sessionStatus = status('no-session', { sessionName: null, sessionType: null, configurationName: null });
+            const stalls: Array<ReturnType<typeof setTimeout>> = [];
+            let known: string | undefined = file;
+            const host: Partial<HandlerHost> = {
+                workspaceFolders: () => [{ uri: folder, name: 'blinky', index: 0 }],
+                // What the real question does while CMSIS Solution does not answer: it waits for its 3 s fence.
+                activeSolution: () => new Promise((resolve) => {
+                    stalls.push(setTimeout(() => resolve(undefined), 3_000));
+                }),
+                knownSolutionFile: () => known,
+            };
+            try {
+                const started = Date.now();
+                const text = await textAnswer(handlerFor(x, host).handleGetSessionStatus());
+                const took = Date.now() - started;
+                assert.ok(took < 1_000, `the status waited ${took} ms for the solution`);
+                assert.ok(text.startsWith('State: no-session\n'), text);
+                assert.ok(text.includes(`\nActive solution: ${file} (workspace folder ${folder.fsPath}; `
+                    + 'last known, CMSIS Solution did not answer just now)\n'), text);
+
+                known = undefined;
+                const unknown = await textAnswer(handlerFor(x, host).handleGetSessionStatus());
+                assert.ok(!unknown.includes('Active solution:'), `nothing known, nothing named: ${unknown}`);
+            } finally {
+                stalls.forEach((stall) => clearTimeout(stall));
+            }
+        });
+
         test('device info adds the active CMSIS target', async () => {
             const x = new ScriptedExecutor();
             let answer: () => unknown = () => 'HP@debug';
-            const registration = vscode.commands.registerCommand('cmsis-csolution.getActiveTargetSet', () => answer());
+            const registration = standIns({ 'cmsis-csolution.getActiveTargetSet': () => answer() });
             try {
                 assert.strictEqual(await textAnswer(handlerFor(x).handleGetDeviceInfo()),
                     '=== Debug Session Info ===\n  Session name: S\n  CMSIS target: HP@debug');
@@ -2646,8 +2785,8 @@ suite('DebuggingHandler', () => {
 
             // The extension, a folder, and no csolution file in it.
             const noFile = await refusedBy({ ...opened, ...installed, findFiles: async () => [] }, 'CMSIS_NO_SOLUTION');
-            assert.ok(noFile.message.startsWith('CMSIS \'stop_run\' not attempted: the CMSIS Solution extension reports no active solution '
-                + 'in this VS Code window (cmsis-csolution.getSolutionFile → query failed: '), noFile.message);
+            assert.strictEqual(noFile.message, 'CMSIS \'stop_run\' not attempted: the CMSIS Solution extension reports no active solution '
+                + 'in this VS Code window (getSolutionFile → none).');
             assert.ok(noFile.hint?.startsWith('The open folder (w) contains no *.csolution.yml. Create the solution first'), noFile.hint);
 
             // A csolution file that the extension has not loaded.
@@ -2655,6 +2794,21 @@ suite('DebuggingHandler', () => {
             const notLoaded = await refusedBy({ ...opened, ...installed, findFiles: async () => [vscode.Uri.file(file)] }, 'CMSIS_NO_SOLUTION');
             assert.strictEqual(notLoaded.hint, `A solution file exists: ${vscode.Uri.file(file).fsPath}. The extension may still be loading it, or failed to load it. `
                 + `cmsis_action {action:'open_solution', path:'${vscode.Uri.file(file).fsPath}'} activates it; get_recent_problems shows what the extension reported.`);
+
+            // CMSIS Solution 1.72.0: version 2 only, so its getters cannot be asked. The refusal says that, not "no solution".
+            const old = { isActive: true, version: '1.72.0', activate: async () => undefined, exports: { getApi: (version: number) => {
+                if (version !== 2) { throw new Error(`No API version ${version} found`); }
+                return { getBoards: async () => [], getDevices: async () => [], getDraftProjects: async () => [], createNewSolution: async () => undefined };
+            } } };
+            const tooOld = await refusedBy({ ...opened, ...installed, findFiles: async () => [vscode.Uri.file(file)], solutionExtension: () => old }, 'TOOL_DISABLED');
+            assert.strictEqual(errorDetail(tooOld), 'CMSIS \'stop_run\' not attempted: the CMSIS Solution extension 1.72.0 offers no API version 3, '
+                + 'so its active solution and target cannot be read.\n'
+                + 'Ask the user to update the CMSIS Solution extension: this needs its API version 3, which comes with a release after 1.72.0 '
+                + '(today only its nightly build).');
+            for (const action of ['build', 'load', 'run', 'detach', 'stop_build', 'refresh', 'activate_environment'] as const) {
+                const refused = await refusalOf(handlerFor(x, { ...opened, ...installed, solutionExtension: () => old }).handleCmsisCommand({ action }), 'TOOL_DISABLED');
+                assert.match(refused.message, new RegExp(`^CMSIS '${action}' not attempted: the CMSIS Solution extension 1\\.72\\.0 offers no API version 3`), action);
+            }
 
             // The search failed: the general fixes, with the server version.
             const unknown = await refusedBy({ ...opened, ...installed, findFiles: () => Promise.reject(new Error('no search')) }, 'CMSIS_NO_SOLUTION');
@@ -2669,8 +2823,20 @@ suite('DebuggingHandler', () => {
             teardown(() => {
                 fs.rmSync(scratch, { recursive: true, force: true });
             });
+            /**
+             * CMSIS Solution's API version 3 as open_solution uses it. Its activateSolution does what the test's stand-in of
+             * the command of the same name does, so that each test scripts the extension in one place.
+             */
+            const API_OVER_STAND_INS = {
+                getBoards: async () => [], getDevices: async () => [], getDraftProjects: async () => [], createNewSolution: async () => undefined,
+                activateSolution: (file: string) => vscode.commands.executeCommand('cmsis-csolution.activateSolution', file),
+            };
             const installed: Partial<HandlerHost> = {
                 toolEnvironment: () => ({ extension: () => ({ path: '/ext/csolution', version: '1.72.0' }), pathEnv: '', platform: process.platform }),
+                solutionExtension: () => ({
+                    isActive: true, version: '1.73.0', activate: async () => undefined,
+                    exports: { getApi: (version: number) => { if (version !== 3) { throw new Error('no'); } return API_OVER_STAND_INS; } },
+                }),
             };
             const asFolder = (fsPath: string): vscode.WorkspaceFolder => ({ uri: vscode.Uri.file(fsPath), name: path.basename(fsPath), index: 0 });
             const open = (handler: DebuggingHandler, given?: string): Promise<ToolText> =>
@@ -2823,6 +2989,79 @@ suite('DebuggingHandler', () => {
                     assert.ok(textOf(reply).endsWith(' This window stays without a folder: your client runs inside it, and opening the folder here would reload the window and end your session.'), textOf(reply));
                     assert.deepStrictEqual((reply as { data: unknown }).data, { opened: project, newWindow: true, solution: path.join(project, 'Blinky.csolution.yml') });
                 }
+            });
+
+            test('a csolution below a repository root opens the root, named as the active solution in its .vscode/cmsis.json; a folder opens as given (#145)', async () => {
+                const x = new ScriptedExecutor();
+                x.session = false;
+                const repo = path.join(scratch, 'SEGGER-RTT');
+                const board = path.join(repo, 'Infineon', 'T2G-B-H');
+                fs.mkdirSync(path.join(repo, '.vscode'), { recursive: true });
+                fs.mkdirSync(board, { recursive: true });
+                // A worktree's .git is a file; the manifest sits at the root, out of the csolution's folder.
+                fs.writeFileSync(path.join(repo, '.git'), 'gitdir: elsewhere\n');
+                fs.writeFileSync(path.join(repo, 'vcpkg-configuration.json'), '{}\n');
+                const solution = path.join(board, 'SEGGER-RTT_Multicore.csolution.yml');
+                fs.writeFileSync(solution, 'solution:\n');
+                const selection = path.join(repo, '.vscode', 'cmsis.json');
+                fs.writeFileSync(selection, '{\n    "activeTarget": "CM7"\n}\n');
+                const elsewhere = path.join(scratch, 'Elsewhere');
+                fs.mkdirSync(elsewhere);
+                const calls: Array<[string, boolean]> = [];
+                const handler = handlerFor(x, { workspaceFolders: () => [asFolder(elsewhere)], openFolder: async (folder, fresh) => void calls.push([folder, fresh]) });
+
+                const reply = await open(handler, solution);
+                assert.deepStrictEqual(calls, [[repo, true]]);
+                assert.deepStrictEqual((reply as { data: unknown }).data, { opened: repo, newWindow: true, solution });
+                assert.strictEqual(textOf(reply).split(' The window joins')[0],
+                    `Opening ${repo} in a new VS Code window. Solution: ${path.join('Infineon', 'T2G-B-H', 'SEGGER-RTT_Multicore.csolution.yml')}. `
+                        + `${repo} is the project root that holds it; .vscode/cmsis.json there names it as the active solution. `
+                        + `If get_session_status then shows another active solution, cmsis_action {action:'open_solution', path:'${solution}'} `
+                        + 'in that window activates it.');
+                assert.deepStrictEqual(JSON.parse(fs.readFileSync(selection, 'utf8')),
+                    { activeTarget: 'CM7', activeSolution: '../Infineon/T2G-B-H/SEGGER-RTT_Multicore.csolution.yml' });
+
+                // The folder of the csolution, given as a folder, opens as given and is not named anywhere.
+                fs.rmSync(selection);
+                calls.length = 0;
+                assert.deepStrictEqual((await open(handler, board) as { data: unknown }).data, { opened: board, newWindow: true, solution });
+                assert.deepStrictEqual(calls, [[board, true]]);
+                assert.ok(!fs.existsSync(selection));
+
+                // A window without a folder reloads into the root, the selection written before the reply.
+                let release: () => void = () => undefined;
+                const gate = new Promise<void>((done) => {
+                    release = done;
+                });
+                const reloads: Array<[string, boolean]> = [];
+                const empty = handlerFor(x, {
+                    workspaceFolders: () => [],
+                    sleep: () => gate,
+                    openFolder: async (folder, fresh) => void reloads.push([folder, fresh]),
+                });
+                const here = await open(empty, solution);
+                assert.deepStrictEqual((here as { data: unknown }).data, { opened: repo, newWindow: false, reloads: true, solution });
+                assert.match(textOf(here), /is the project root that holds it; \.vscode\/cmsis\.json there names it as the active solution\./);
+                assert.deepStrictEqual(JSON.parse(fs.readFileSync(selection, 'utf8')), { activeSolution: '../Infineon/T2G-B-H/SEGGER-RTT_Multicore.csolution.yml' });
+                release();
+                await new Promise<void>((tick) => setImmediate(tick));
+                assert.deepStrictEqual(reloads, [[repo, false]]);
+            });
+
+            test('a csolution without a project root above it opens its own folder, and no cmsis.json is written', async () => {
+                const x = new ScriptedExecutor();
+                x.session = false;
+                const project = path.join(scratch, 'Blinky');
+                fs.mkdirSync(path.join(project, 'app'), { recursive: true });
+                const solution = path.join(project, 'app', 'Blinky.csolution.yml');
+                fs.writeFileSync(solution, 'solution:\n');
+                const elsewhere = path.join(scratch, 'Elsewhere');
+                fs.mkdirSync(elsewhere);
+                const handler = handlerFor(x, { workspaceFolders: () => [asFolder(elsewhere)], openFolder: async () => undefined });
+                const reply = await open(handler, solution);
+                assert.deepStrictEqual((reply as { data: unknown }).data, { opened: path.dirname(solution), newWindow: true, solution });
+                assert.doesNotMatch(textOf(reply), /project root/);
+                assert.ok(!fs.existsSync(path.join(project, '.vscode')) && !fs.existsSync(path.join(project, 'app', '.vscode')));
             });
 
             test('a folder this window has open is activated here: asked once, verified, and not under a debug session', async () => {
@@ -3164,6 +3403,12 @@ suite('DebuggingHandler', () => {
                 name: 'cbuild demo.csolution.yml --active HE', source: 'cmsis-csolution.build', definition: { type: 'cmsis-csolution.build' },
             };
             const shellTask = (name: string): FixtureTask => ({ name, source: 'Workspace', definition: { type: 'shell' } });
+            /** The CMSIS Run of the pyOCD adapter, a GDB server meant to stay up, and of the FVP adapter, the model alone (#134). */
+            const PYOCD_RUN_TASK: FixtureTask = { ...shellTask('CMSIS Run'), execution: { command: 'pyocd', args: ['gdbserver', '--persist', '--reset-run'] } };
+            const FVP_WORDS = ['FVP_Corstone_SSE-300', '-f', 'fvp_config.txt', '-a', 'out/Blinky/HE/Debug/Blinky.axf'];
+            const FVP_RUN_TASK: FixtureTask = { ...shellTask('CMSIS Run'), execution: { command: FVP_WORDS[0], args: FVP_WORDS.slice(1) } };
+            /** What VS Code reports as the command line of that task's terminal. */
+            const FVP_COMMAND_LINE = FVP_WORDS.join(' ');
 
             /** A handler on a clock `speedup` times real time, with a tracker over fake task events on the same clock. */
             const jobWorld = (speedup = 20, more: Partial<HandlerHost> = {}) => {
@@ -3209,6 +3454,83 @@ suite('DebuggingHandler', () => {
                 assert.strictEqual(cancelled.hint, 'Re-run cmsis_action build to get a definite result.');
             });
 
+            suite('builds start through build() of CMSIS Solution\'s API where it hands out their result (#140)', () => {
+                /** The task `build()` starts: its definition and name show neither the solution nor the target set. */
+                const apiTask = (options: { clean?: boolean; rebuild?: boolean }): FixtureTask => ({
+                    name: options.clean ? 'cbuild --clean --schema' : `cbuild${options.rebuild ? ' --rebuild' : ''} --active "" --schema`,
+                    source: 'cmsis-csolution.build',
+                    definition: { type: 'cmsis-csolution.build', clean: options.clean === true, rebuild: options.rebuild === true, downloadPacks: false, updateRte: false },
+                });
+                const V2_METHODS = { getBoards: async () => [], getDevices: async () => [], getDraftProjects: async () => [], createNewSolution: async () => undefined };
+                const handleOf = (api: Record<string, unknown>) => ({
+                    isActive: true, version: '1.73.0', activate: async () => undefined,
+                    exports: { getApi: (version: number) => { if (version !== 3) { throw new Error('no'); } return api; } },
+                });
+                const NOT_THE_COMMAND = {
+                    'cmsis-csolution.build': () => { throw new Error('the command went out'); },
+                    'cmsis-csolution.rebuild': () => { throw new Error('the command went out'); },
+                    'cmsis-csolution.clean': () => { throw new Error('the command went out'); },
+                };
+
+                test('build, rebuild and clean call build() with their options and --packs as CMSIS Solution\'s setting says; no command goes out', async () => {
+                    const built: unknown[] = [];
+                    let packs = true;
+                    const tasks: { current?: FakeTasks } = {};
+                    const api = {
+                        ...V2_METHODS,
+                        getBuildResult: async () => ({ exitCode: 0, output: '' }),
+                        build: async (options: { clean?: boolean; rebuild?: boolean }) => {
+                            built.push(options);
+                            return runs(tasks.current as FakeTasks, apiTask(options), 0, true)();
+                        },
+                    };
+                    const w = jobWorld(20, { solutionExtension: () => handleOf(api), downloadMissingPacks: () => packs });
+                    tasks.current = w.tasks;
+                    solutionOn('HE', NOT_THE_COMMAND);
+                    assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'build' })),
+                        /^✅ CMSIS 'build' succeeded on HE \(task 'cbuild --active "" --schema' exited 0 after [\d.]+ s, job b-1\)\. The firmware is built/);
+                    assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'rebuild' })),
+                        /^✅ CMSIS 'rebuild' succeeded on HE \(task 'cbuild --rebuild --active "" --schema' exited 0 after [\d.]+ s, job rb-2\)\./);
+                    packs = false;
+                    assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'clean' })),
+                        /^✅ CMSIS 'clean' succeeded on HE \(task 'cbuild --clean --schema' exited 0 after [\d.]+ s, job c-3\)\./);
+                    assert.deepStrictEqual(built, [
+                        { clean: false, rebuild: false, packs: true },
+                        { clean: false, rebuild: true, packs: true },
+                        { clean: true, rebuild: false, packs: false },
+                    ]);
+                    w.tracker.dispose();
+                });
+
+                test('an API with build() but without getBuildResult keeps the command: that build() ran cbuild without the solution', async () => {
+                    let built = 0;
+                    const api = { ...V2_METHODS, getTargets: async () => ['HE'], build: async () => { built++; } };
+                    const w = jobWorld(20, { solutionExtension: () => handleOf(api) });
+                    solutionOn('HE', { 'cmsis-csolution.build': runs(w.tasks, BUILD_TASK, 0, true) });
+                    assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'build' })),
+                        /^✅ CMSIS 'build' succeeded on HE \(task 'cbuild demo\.csolution\.yml --active HE' exited 0 after [\d.]+ s, job b-1\)\./);
+                    assert.strictEqual(built, 0);
+                    w.tracker.dispose();
+                });
+
+                test('a build() that rejects is the failed start, named as the API\'s; a task that never starts names it too', async () => {
+                    let fail = true;
+                    const api = {
+                        ...V2_METHODS,
+                        getBuildResult: async () => ({ exitCode: 0, output: '' }),
+                        build: async () => { if (fail) { throw new Error('task execution refused'); } return undefined; },
+                    };
+                    const w = jobWorld(20, { solutionExtension: () => handleOf(api) });
+                    solutionOn('HE', NOT_THE_COMMAND);
+                    const refused = await refusalOf(w.handler.handleCmsisCommand({ action: 'build' }), 'TASK_FAILED');
+                    assert.match(refused.message, /^build\(\) of the CMSIS Solution API failed: Error: task execution refused\.$/);
+                    fail = false;
+                    const silent = await refusalOf(w.handler.handleCmsisCommand({ action: 'build', timeoutMs: 60_000 }), 'TASK_FAILED');
+                    assert.match(silent.message, /^CMSIS 'build' on HE: nothing started within 10 s of issuing 'build\(\) of the CMSIS Solution API' \(job b-2\)\./);
+                    w.tracker.dispose();
+                });
+            });
+
             test('a failed build shows its error lines when they arrive within the deadline; after it, status shows them (#15)', async () => {
                 const w = jobWorld();
                 const diagnosis: JobDiagnosis = {
@@ -3236,7 +3558,7 @@ suite('DebuggingHandler', () => {
                 again();
                 solutionOn('HE', { 'cmsis-csolution.build': runs(w.tasks, BUILD_TASK, 2, true) });
                 const early = await refusalOf(w.handler.handleCmsisCommand({ action: 'build', timeoutMs: 4_000 }), 'TASK_FAILED');
-                assert.ok(early.message.endsWith('(job b-2).\nError lines: still being collected (a diagnostic re-run of cbuild with --log, at most 120 s).'), early.message);
+                assert.ok(early.message.endsWith('(job b-2).\nError lines: still being collected (a diagnostic re-run of cbuild with --log, at most 30 min).'), early.message);
                 assert.strictEqual(early.hint, 'Call cmsis_action {action:\'status\'} for the error lines — do not start another build to see them. '
                     + 'This is a terminal result — do not wait for an output file.');
                 setTimeout(() => deliver(), 50);
@@ -3364,22 +3686,130 @@ suite('DebuggingHandler', () => {
                     + 'No CMSIS task is running in this window.');
             });
 
+            suite('CMSIS Solution\'s setup task is work in flight (#138)', () => {
+                /** The setup CMSIS Solution runs after loading a solution or a target switch, as the issue's log shows it. */
+                const SETUP_TASK: FixtureTask = {
+                    name: 'cbuild setup demo.csolution.yml --target database --active HE --packs --skip-convert', source: 'cmsis-csolution.build',
+                    definition: { type: 'cmsis-csolution.build', setup: true, solution: 'demo.csolution.yml', active: 'HE' },
+                };
+
+                test('open_solution, then build at once: the build goes out only once the setup ended, and its result is the build\'s', async () => {
+                    const w = jobWorld();
+                    // What open_solution leaves behind: the setup of the activated solution, still running.
+                    const setup = w.tasks.start(w.tasks.execution(SETUP_TASK));
+                    let issuedWhileSetup: boolean | undefined;
+                    solutionOn('HE', {
+                        'cmsis-csolution.build': () => {
+                            issuedWhileSetup = w.tasks.taskExecutions().includes(setup);
+                            return runs(w.tasks, BUILD_TASK, 0, true)();
+                        },
+                    });
+                    setTimeout(() => w.tasks.finish(setup, 0), 40);
+                    const answer = await textAnswer(w.handler.handleCmsisCommand({ action: 'build' }));
+                    assert.strictEqual(issuedWhileSetup, false, 'the build command went out after the setup ended');
+                    assert.match(answer, /^✅ CMSIS 'build' succeeded on HE \(task 'cbuild demo\.csolution\.yml --active HE' exited 0 after [\d.]+ s, job b-1\)\./);
+                    assert.ok(!answer.includes('cbuild setup'), 'the setup ended before the job bound anything');
+                });
+
+                test('a setup that outlasts the call: running with the task it waits for; status and a repeat find the job; it starts after the setup', async () => {
+                    const w = jobWorld();
+                    const setup = w.tasks.start(w.tasks.execution(SETUP_TASK));
+                    let builds = 0;
+                    let build: FakeExecution | undefined;
+                    solutionOn('HE', {
+                        'cmsis-csolution.build': () => {
+                            builds++;
+                            build = w.tasks.start(w.tasks.execution(BUILD_TASK));
+                            return build;
+                        },
+                    });
+                    const first = await w.handler.handleCmsisCommand({ action: 'build', timeoutMs: 4_000 });
+                    assert.ok(typeof first === 'object' && first.status === 'running', JSON.stringify(first));
+                    assert.match(first.text, /^CMSIS 'build' on HE waits for CMSIS Solution's task 'cbuild setup demo\.csolution\.yml --target database --active HE --packs --skip-convert' to end \(waiting [\d.]+ s\); the build starts then \(job b-1\)\. This is not a failure\. Call cmsis_action \{action:'status'\} to wait for the result — do not start another build\.$/);
+                    const job = first.data?.job as Record<string, unknown>;
+                    assert.deepStrictEqual([job.id, job.state, job.task, job.waitsFor], ['b-1', 'armed', null, SETUP_TASK.name]);
+                    assert.strictEqual(builds, 0, 'nothing was issued while the setup runs');
+
+                    const busy = await w.handler.handleCmsisCommand({ action: 'status', timeoutMs: 4_000 });
+                    assert.ok(typeof busy === 'object' && busy.status === 'running', JSON.stringify(busy));
+                    assert.match(busy.text, /^CMSIS 'build' on HE waits for CMSIS Solution's task 'cbuild setup .*' to end .*\(job b-1\)\./);
+                    const repeat = await w.handler.handleCmsisCommand({ action: 'build', timeoutMs: 4_000 });
+                    assert.ok(typeof repeat === 'object' && repeat.status === 'running' && repeat.text.startsWith('Attached to the build started'), JSON.stringify(repeat));
+                    assert.strictEqual(builds, 0);
+
+                    w.tasks.finish(setup, 0);
+                    setTimeout(() => w.tasks.finish(build as FakeExecution, 0), 40);
+                    const done = await textAnswer(w.handler.handleCmsisCommand({ action: 'status' }));
+                    assert.match(done, /^✅ CMSIS 'build' succeeded on HE \(task 'cbuild demo\.csolution\.yml --active HE' exited 0 after [\d.]+ s, job b-1\)\./);
+                    assert.strictEqual(builds, 1, 'the held build went out once, after the setup');
+                    assert.strictEqual(w.tracker.job('b-1')?.heldBy, undefined, 'no longer held');
+                });
+
+                test('status without a job waits for a running setup and never says nothing is in flight beside it', async () => {
+                    const w = jobWorld();
+                    const setup = w.tasks.start(w.tasks.execution(SETUP_TASK));
+                    const busy = await w.handler.handleCmsisCommand({ action: 'status', timeoutMs: 4_000 });
+                    assert.ok(typeof busy === 'object' && busy.status === 'running', JSON.stringify(busy));
+                    assert.match(busy.text, /^No cmsis_action job in this window yet, but CMSIS Solution's own setup is in flight \(below\)\.\nCMSIS tasks running: 'cbuild setup demo\.csolution\.yml --target database --active HE --packs --skip-convert' for [\d.]+ s \(CMSIS Solution's setup: a build waits for it\)\.\nThis is not a failure: call cmsis_action \{action:'status'\} again to wait for the setup — a build, rebuild or clean started now waits for it too\.$/);
+                    assert.ok(!busy.text.includes('nothing is in flight') && !busy.text.includes('No CMSIS job in flight'), busy.text);
+                    assert.strictEqual((busy.data?.task as Record<string, unknown>).name, SETUP_TASK.name);
+
+                    setTimeout(() => w.tasks.finish(setup, 0), 30);
+                    assert.strictEqual(await textAnswer(w.handler.handleCmsisCommand({ action: 'status' })),
+                        'No CMSIS job in this window: nothing is in flight and none has finished since the window started.\n'
+                        + 'No CMSIS task is running in this window.');
+                });
+
+                test('stop_build while a build is held back stops the build, which never goes out; the setup is CMSIS Solution\'s and the next stop_build\'s', async () => {
+                    const w = jobWorld();
+                    w.tasks.start(w.tasks.execution(SETUP_TASK));
+                    let builds = 0;
+                    let stops = 0;
+                    solutionOn('HE', {
+                        'cmsis-csolution.build': () => {
+                            builds++;
+                        },
+                        'cmsis-csolution.stopBuild': () => {
+                            stops++;
+                            const running = w.tasks.taskExecutions()[0] as FakeExecution;
+                            setTimeout(() => w.tasks.finish(running, 130), 5);
+                        },
+                    });
+                    await replyAnswer(w.handler.handleCmsisCommand({ action: 'build', timeoutMs: 4_000 }), 'running');
+                    assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'stop_build' })),
+                        /^CMSIS 'stop_build' on HE: stopped build before it started \(job b-1\)\. 'cbuild setup .*' was not started by cmsis_action and still runs: cmsis_action stop_build again ends it\.$/);
+                    assert.strictEqual(stops, 0, 'the build was this extension\'s own: no command went out');
+                    await new Promise((resolve) => setTimeout(resolve, 50));
+                    assert.strictEqual(builds, 0, 'the held build never went out');
+                    assert.strictEqual(w.tracker.last('build')?.state, 'cancelled');
+                    assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'stop_build' })),
+                        /^CMSIS 'stop_build' on HE: stopped 'cbuild setup .*' \(ended [\d.]+ s after the stop request\)\./);
+                    assert.strictEqual(stops, 1, 'with no build of its own left, CMSIS Solution\'s Stop Build ends the setup');
+                    assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'status' })),
+                        /^No CMSIS job in flight in this window\. Last results: build on HE stopped before it started [\d.]+ s ago \(job b-1\)\.\nNo CMSIS task is running in this window\.$/);
+                });
+            });
+
             test('one deadline per call: a 20 s target switch still ends in the job\'s running reply, not the fence', async () => {
                 const solutionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cda-switch-'));
                 try {
                     const solution = path.join(solutionDir, 'demo.csolution.yml');
                     fs.writeFileSync(solution, ['solution:', '  target-types:', '    - type: HE', '    - type: HP', ''].join('\n'));
-                    const w = jobWorld(20, { workspaceFolders: () => [{ uri: vscode.Uri.file(solutionDir), name: 'ws', index: 0 }] });
                     let active = 'HE';
+                    const v3 = {
+                        getBoards: async () => [], getDevices: async () => [], getDraftProjects: async () => [], createNewSolution: async () => undefined,
+                        getTargets: async () => ['HE', 'HP'],
+                        // 1 s of real time is 20 s on the handler's clock.
+                        setActiveTarget: (name: string) => new Promise<void>((done) => setTimeout(() => {
+                            active = name;
+                            done();
+                        }, 1_000)),
+                    };
+                    const handle = { isActive: true, version: '1.73.0', exports: { getApi: (version: number) => { if (version !== 3) { throw new Error('no'); } return v3; } }, activate: async () => undefined };
+                    const w = jobWorld(20, { workspaceFolders: () => [{ uri: vscode.Uri.file(solutionDir), name: 'ws', index: 0 }], solutionExtension: () => handle });
                     registrations = standIns({
                         'cmsis-csolution.getSolutionFile': () => solution,
                         'cmsis-csolution.getActiveTargetSet': () => active,
-                        'cmsis-csolution.deactivateSolution': () => undefined,
-                        // 1 s of real time is 20 s on the handler's clock.
-                        'cmsis-csolution.activateSolution': () => new Promise((done) => setTimeout(() => {
-                            active = 'HP';
-                            done(undefined);
-                        }, 1_000)),
                         'cmsis-csolution.build': runs(w.tasks, BUILD_TASK, 'never', true),
                     });
                     const text = await replyAnswer(w.handler.handleCmsisCommand({ action: 'build', target: 'HP', timeoutMs: 30_000 }), 'running');
@@ -3390,11 +3820,12 @@ suite('DebuggingHandler', () => {
                 }
             });
 
-            test('target switching accepts flow YAML and aliased target definitions and preserves target-set indexes', async () => {
+            test('target switching accepts flow YAML and aliased target definitions, and asks CMSIS Solution for the target by its name', async () => {
                 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cda-yaml-target-'));
                 try {
                     const solution = path.join(dir, 'demo.csolution.yml');
                     const selectionFile = path.join(dir, '.vscode', 'cmsis.json');
+                    const selection = '{"targetSet":{"demo":{"activeTargetType":"HE"}},"keep":42}\n';
                     fs.mkdirSync(path.dirname(selectionFile));
                     const variants = [
                         'solution: {target-types: [{type: HE}, {target-set: [{set: debug}, {set: release}], type: HP}]}\n',
@@ -3404,29 +3835,76 @@ suite('DebuggingHandler', () => {
                     for (const yaml of variants) {
                         again();
                         fs.writeFileSync(solution, yaml);
-                        fs.writeFileSync(selectionFile, '{"targetSet":{"demo":{"activeTargetType":"HE"}},"keep":42}\n');
-                        const w = jobWorld(20, { workspaceFolders: () => [{ uri: vscode.Uri.file(dir), name: 'ws', index: 0 }] });
+                        fs.writeFileSync(selectionFile, selection);
                         let active = 'HE';
                         const issued: string[] = [];
+                        const v3 = {
+                            getBoards: async () => [], getDevices: async () => [], getDraftProjects: async () => [], createNewSolution: async () => undefined,
+                            getTargets: async () => ['HE', 'HP@debug', 'HP@release'],
+                            setActiveTarget: async (name: string) => { issued.push(`set ${name}`); active = name; },
+                        };
+                        const handle = { isActive: true, version: '1.73.0', exports: { getApi: (version: number) => { if (version !== 3) { throw new Error('no'); } return v3; } }, activate: async () => undefined };
+                        const w = jobWorld(20, { workspaceFolders: () => [{ uri: vscode.Uri.file(dir), name: 'ws', index: 0 }], solutionExtension: () => handle });
                         registrations = standIns({
                             'cmsis-csolution.getSolutionFile': () => solution,
                             'cmsis-csolution.getActiveTargetSet': () => active,
                             'cmsis-csolution.deactivateSolution': () => { issued.push('deactivate'); },
-                            'cmsis-csolution.activateSolution': () => {
-                                issued.push('activate');
-                                const settings = JSON.parse(fs.readFileSync(selectionFile, 'utf8')) as {
-                                    targetSet: { demo: { activeTargetType: string; HP: number } }; keep: number;
-                                };
-                                assert.deepStrictEqual(settings, { targetSet: { demo: { activeTargetType: 'HP', HP: 1 } }, keep: 42 });
-                                active = 'HP@release';
-                            },
+                            'cmsis-csolution.activateSolution': () => { issued.push('activate'); },
                             'cmsis-csolution.cmsisDetachDebugger': () => { issued.push('detach'); },
                         });
                         const text = await textAnswer(w.handler.handleCmsisCommand({ action: 'detach', target: 'HP@release' }));
                         assert.match(text, /^CMSIS 'detach' on HP@release, switched from HE issued/);
-                        assert.deepStrictEqual(issued, ['deactivate', 'activate', 'detach']);
+                        assert.deepStrictEqual(issued, ['set HP@release', 'detach']);
+                        assert.strictEqual(fs.readFileSync(selectionFile, 'utf8'), selection, 'cmsis.json is CMSIS Solution\'s to write');
                         w.tracker.dispose();
                     }
+                } finally {
+                    fs.rmSync(dir, { recursive: true, force: true });
+                }
+            });
+
+            test('API version 3: the switch goes through setActiveTarget with getTargets\' spelling; cmsis.json and re-activation stay untouched', async () => {
+                const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cda-v3-target-'));
+                try {
+                    const solution = path.join(dir, 'demo.csolution.yml');
+                    fs.writeFileSync(solution, 'solution: {target-types: [{type: HE}, {target-set: [{set: debug}, {set: release}], type: HP}]}\n');
+                    let active = 'HE';
+                    const issued: string[] = [];
+                    const v3 = {
+                        getBoards: async () => [], getDevices: async () => [], getDraftProjects: async () => [], createNewSolution: async () => undefined,
+                        getTargets: async () => ['HE', 'HP@debug', 'HP@release'],
+                        setActiveTarget: async (name: string) => { issued.push(`set ${name}`); active = name; },
+                    };
+                    const handle = { isActive: true, version: '1.72.1', exports: { getApi: (version: number) => { if (version !== 3) { throw new Error('no'); } return v3; } }, activate: async () => undefined };
+                    const w = jobWorld(20, { workspaceFolders: () => [{ uri: vscode.Uri.file(dir), name: 'ws', index: 0 }], solutionExtension: () => handle });
+                    registrations = standIns({
+                        'cmsis-csolution.getSolutionFile': () => solution,
+                        'cmsis-csolution.getActiveTargetSet': () => active,
+                        'cmsis-csolution.deactivateSolution': () => { issued.push('deactivate'); },
+                        'cmsis-csolution.activateSolution': () => { issued.push('activate'); },
+                        'cmsis-csolution.cmsisDetachDebugger': () => { issued.push('detach'); },
+                    });
+                    const text = await textAnswer(w.handler.handleCmsisCommand({ action: 'detach', target: 'HP@release' }));
+                    assert.match(text, /^CMSIS 'detach' on HP@release, switched from HE issued/);
+                    assert.deepStrictEqual(issued, ['set HP@release', 'detach']);
+                    assert.ok(!fs.existsSync(path.join(dir, '.vscode', 'cmsis.json')), 'cmsis.json is CMSIS Solution\'s to write');
+
+                    // convert: on 1.72.0 (no convertSolution) refused before any switch; with it, csolution's messages.
+                    again();
+                    issued.length = 0;
+                    active = 'HE';
+                    registrations = standIns({
+                        'cmsis-csolution.getSolutionFile': () => solution,
+                        'cmsis-csolution.getActiveTargetSet': () => active,
+                    });
+                    const refused = await refusalOf(w.handler.handleCmsisCommand({ action: 'convert', target: 'HP@debug' }), 'TOOL_DISABLED');
+                    assert.match(refused.message, /CMSIS 'convert' not attempted: the CMSIS Solution extension offers no convertSolution/);
+                    assert.deepStrictEqual(issued, [], 'no switch before the refusal');
+                    Object.assign(v3, { convertSolution: async () => ({ success: true, severity: 'success', detection: false, logMessages: { success: true } }) });
+                    const convertReply = await w.handler.handleCmsisCommand({ action: 'convert' });
+                    const converted = typeof convertReply === 'string' ? convertReply : (convertReply as { text: string }).text;
+                    assert.match(converted, /^✅ CMSIS 'convert' on HE: csolution convert succeeded after .* \(0 error\(s\), 0 warning\(s\), without the RTE update\)\. Next: cmsis_action build\.$/);
+                    w.tracker.dispose();
                 } finally {
                     fs.rmSync(dir, { recursive: true, force: true });
                 }
@@ -3474,53 +3952,52 @@ suite('DebuggingHandler', () => {
                 }
             });
 
-            test('a target switch of a solution in the second folder writes the first folder\'s cmsis.json, where CMSIS Solution reads it', async () => {
-                const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cda-roots-'));
+            test('a CMSIS Solution without API version 3 switches no target: refused with the update hint, and cmsis.json is not written', async () => {
+                const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cda-old-target-'));
                 try {
-                    const first = path.join(root, 'app');
-                    const second = path.join(root, 'fw');
-                    fs.mkdirSync(first);
-                    fs.mkdirSync(second);
-                    const solution = path.join(second, 'demo.csolution.yml');
+                    const solution = path.join(dir, 'demo.csolution.yml');
                     fs.writeFileSync(solution, ['solution:', '  target-types:', '    - type: HE', '    - type: HP', '      target-set:',
                         '        - set: debug', '        - set: release', ''].join('\n'));
-                    const w = jobWorld(20, {
-                        workspaceFolders: () => [
-                            { uri: vscode.Uri.file(first), name: 'app', index: 0 },
-                            { uri: vscode.Uri.file(second), name: 'fw', index: 1 },
-                        ],
-                    });
-                    // CMSIS Solution 1.72.0 reads only <first folder>/.vscode/cmsis.json, files the solution there
-                    // as '../fw/demo' and looks that key up split at every '.'.
-                    const selection = (): Record<string, unknown> | undefined => {
-                        let node: unknown;
-                        try {
-                            node = JSON.parse(fs.readFileSync(path.join(first, '.vscode', 'cmsis.json'), 'utf8'));
-                        } catch {
-                            return undefined;
-                        }
-                        for (const key of 'targetSet.../fw/demo'.split('.')) {
-                            node = node !== null && typeof node === 'object' ? (node as Record<string, unknown>)[key] : undefined;
-                        }
-                        return node !== null && typeof node === 'object' ? node as Record<string, unknown> : undefined;
-                    };
-                    let active = 'HE';
-                    registrations = standIns({
+                    const issued: string[] = [];
+                    const commands = {
                         'cmsis-csolution.getSolutionFile': () => solution,
-                        'cmsis-csolution.getActiveTargetSet': () => active,
-                        'cmsis-csolution.deactivateSolution': () => undefined,
-                        'cmsis-csolution.activateSolution': () => {
-                            const picked = selection();
-                            active = picked?.activeTargetType === 'HP' ? `HP@${picked.HP === 1 ? 'release' : 'debug'}` : 'HE';
-                        },
-                        'cmsis-csolution.cmsisDetachDebugger': () => undefined,
-                    });
-                    const text = await textAnswer(w.handler.handleCmsisCommand({ action: 'detach', target: 'HP@release' }));
-                    assert.match(text, /^CMSIS 'detach' on HP@release, switched from HE issued/);
-                    assert.deepStrictEqual(selection(), { activeTargetType: 'HP', HP: 1 });
-                    assert.ok(!fs.existsSync(path.join(second, '.vscode', 'cmsis.json')), 'CMSIS Solution reads no cmsis.json in the second folder');
+                        'cmsis-csolution.getActiveTargetSet': () => 'HE',
+                        'cmsis-csolution.deactivateSolution': () => { issued.push('deactivate'); },
+                        'cmsis-csolution.activateSolution': () => { issued.push('activate'); },
+                        'cmsis-csolution.cmsisDetachDebugger': () => { issued.push('detach'); },
+                    };
+                    // 1.72.0: version 2 only.
+                    const v2 = { getBoards: async () => [], getDevices: async () => [], getDraftProjects: async () => [], createNewSolution: async () => undefined };
+                    const old = { isActive: true, version: '1.72.0', exports: { getApi: (version: number) => { if (version !== 2) { throw new Error('no'); } return v2; } }, activate: async () => undefined };
+                    const w = jobWorld(20, { workspaceFolders: () => [{ uri: vscode.Uri.file(dir), name: 'ws', index: 0 }], solutionExtension: () => old });
+                    registrations = standIns(commands);
+                    const refused = await refusalOf(w.handler.handleCmsisCommand({ action: 'detach', target: 'HP@release' }), 'TOOL_DISABLED');
+                    assert.match(refused.message, /the active target is 'HE', and the CMSIS Solution extension offers no getTargets \(API version 3\) to select 'HP@release'\. No selection was changed\./);
+                    assert.match(refused.hint ?? '', /^Ask the user to update the CMSIS Solution extension: this needs its API version 3, .* Until then: Switch it by hand in the CMSIS Solution panel/);
+                    assert.deepStrictEqual(issued, [], 'neither a re-activation nor the requested action');
+                    assert.ok(!fs.existsSync(path.join(dir, '.vscode', 'cmsis.json')), 'cmsis.json is not written for a switch');
+
+                    // The active target needs no switch, so the same extension still does it.
+                    again();
+                    registrations = standIns(commands);
+                    assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'detach', target: 'HE' })), /^CMSIS 'detach' on HE issued/);
+                    assert.deepStrictEqual(issued, ['detach']);
+                    w.tracker.dispose();
+
+                    // Version 3 that does not list the target the csolution declares: it may still be loading; nothing is written.
+                    again();
+                    const selected: string[] = [];
+                    const v3 = { ...v2, getTargets: async () => ['HE'], setActiveTarget: async (name: string) => { selected.push(name); } };
+                    const loading = { isActive: true, version: '1.73.0', exports: { getApi: (version: number) => { if (version !== 3) { throw new Error('no'); } return v3; } }, activate: async () => undefined };
+                    const later = jobWorld(20, { workspaceFolders: () => [{ uri: vscode.Uri.file(dir), name: 'ws', index: 0 }], solutionExtension: () => loading });
+                    registrations = standIns(commands);
+                    const unlisted = await refusalOf(later.handler.handleCmsisCommand({ action: 'detach', target: 'HP@release' }), 'INTERNAL');
+                    assert.match(unlisted.message, /does not list 'HP@release' among its targets \(getTargets\), although .*demo\.csolution\.yml declares it: it may still be loading the solution\. No selection was changed\./);
+                    assert.match(unlisted.hint ?? '', /^Repeat the call in a few seconds\. Switch it by hand/);
+                    assert.deepStrictEqual(selected, []);
+                    later.tracker.dispose();
                 } finally {
-                    fs.rmSync(root, { recursive: true, force: true });
+                    fs.rmSync(dir, { recursive: true, force: true });
                 }
             });
 
@@ -3680,45 +4157,96 @@ suite('DebuggingHandler', () => {
                 w.tracker.dispose();
             });
 
-            test('stop_build ends a running build and says so; with none running it issues nothing and says that', async () => {
+            test('stop_build ends the build cmsis_action started by terminating its task, without CMSIS Solution\'s Stop Build; with none running it issues nothing and says that', async () => {
                 const w = jobWorld();
                 let stops = 0;
+                let own: FakeExecution | undefined;
                 solutionOn('HE', {
-                    'cmsis-csolution.build': runs(w.tasks, BUILD_TASK, 'never', true),
-                    // CMSIS Solution's stopBuildTask: the task runner's terminateProcess closes the task with 130.
+                    'cmsis-csolution.build': () => {
+                        own = runs(w.tasks, BUILD_TASK, 'never', true)() as FakeExecution;
+                        return own;
+                    },
                     'cmsis-csolution.stopBuild': () => {
                         stops++;
-                        const running = w.tasks.taskExecutions()[0] as FakeExecution;
-                        setTimeout(() => w.tasks.finish(running, 130), 5);
                     },
                 });
                 await replyAnswer(w.handler.handleCmsisCommand({ action: 'build', timeoutMs: 4_000 }), 'running');
                 assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'stop_build' })),
                     /^CMSIS 'stop_build' on HE: stopped 'cbuild demo\.csolution\.yml --active HE' \(ended [\d.]+ s after the stop request; job b-1\)\. Its outputs are incomplete: cmsis_action build before load or flash\.$/);
-                assert.strictEqual(stops, 1);
+                assert.strictEqual(stops, 0, 'the command would end whichever build-type task it finds');
+                assert.strictEqual(own?.terminateCalls, 1);
                 assert.strictEqual(w.tracker.last('build')?.state, 'cancelled');
                 assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'status' })),
                     /^No CMSIS job in flight in this window\. Last results: build on HE stopped [\d.]+ s ago \(job b-1, 'cbuild demo\.csolution\.yml --active HE'\)\.\nNo CMSIS task is running in this window\.$/);
 
                 assert.strictEqual(await textAnswer(w.handler.handleCmsisCommand({ action: 'stop_build' })),
                     'CMSIS \'stop_build\' on HE: nothing to stop — no build is running in this window.');
-                assert.strictEqual(stops, 1, 'nothing was issued');
+                assert.strictEqual(stops, 0, 'nothing was issued');
             });
 
-            test('stop_build terminates what the command left, counts it as stopped whatever its exit code, and says when one survives', async () => {
+            test('stop_build leaves a build of the CMSIS view alone while one of its own runs, and names it; the next stop_build ends that one through the command', async () => {
                 const w = jobWorld();
-                let execution: FakeExecution | undefined;
+                let stops = 0;
                 solutionOn('HE', {
-                    'cmsis-csolution.build': () => {
-                        execution = w.tasks.start(w.tasks.execution(BUILD_TASK));
-                        return execution;
+                    'cmsis-csolution.rebuild': runs(w.tasks, { ...BUILD_TASK, name: 'cbuild demo.csolution.yml --rebuild --active HE', definition: { type: 'cmsis-csolution.build', rebuild: true } }, 'never', true),
+                    'cmsis-csolution.stopBuild': () => {
+                        stops++;
+                        const running = w.tasks.taskExecutions()[0] as FakeExecution;
+                        setTimeout(() => w.tasks.finish(running, 130), 5);
                     },
-                    'cmsis-csolution.stopBuild': () => undefined,
                 });
-                await replyAnswer(w.handler.handleCmsisCommand({ action: 'build', timeoutMs: 4_000 }), 'running');
+                await replyAnswer(w.handler.handleCmsisCommand({ action: 'rebuild', timeoutMs: 4_000 }), 'running');
+                // The user's clean, from the panel, queued behind it: no cmsis_action call started it.
+                const users = w.tasks.start(w.tasks.execution({ name: 'cbuild demo.csolution.yml --clean', source: 'cmsis-csolution.build', definition: { type: 'cmsis-csolution.build', clean: true } }));
+                assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'stop_build' })),
+                    /^CMSIS 'stop_build' on HE: stopped 'cbuild demo\.csolution\.yml --rebuild --active HE' \(ended [\d.]+ s after the stop request; job rb-\d\)\. Its outputs are incomplete: cmsis_action build before load or flash\. 'cbuild demo\.csolution\.yml --clean' was not started by cmsis_action and still runs: cmsis_action stop_build again ends it\.$/);
+                assert.deepStrictEqual([stops, users.terminateCalls], [0, 0]);
+                assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'stop_build' })),
+                    /^CMSIS 'stop_build' on HE: stopped 'cbuild demo\.csolution\.yml --clean' \(ended [\d.]+ s after the stop request/);
+                assert.strictEqual(stops, 1);
+            });
+
+            test('stop_build with no build running stops the diagnostic re-run of a finished build, which is no task (#135)', async () => {
+                const w = jobWorld();
+                const stopped: JobDiagnosis = {
+                    state: 'done', source: 'rerun', errorCount: 0, warningCount: 0, errors: [], warnings: [],
+                    text: 'The diagnostic re-run of cbuild with --log was cut off: cmsis_action stop_build stopped it, before cbuild finished, '
+                        + 'and no compiler, linker or ninja error had appeared by then, so it shows no cause of the failure.',
+                };
+                let deliver: () => void = () => undefined;
+                let requests = 0;
+                w.tracker.onDidFinishJob((job) => {
+                    if (job.state === 'failed') {
+                        w.tracker.completeWith(job.id, new Promise<JobDiagnosis>((resolve) => {
+                            deliver = () => resolve(stopped);
+                        }));
+                    }
+                });
+                w.tracker.onDidRequestFollowUpStop(() => {
+                    requests++;
+                    setTimeout(() => deliver(), 5);
+                });
+                solutionOn('HE', { 'cmsis-csolution.build': runs(w.tasks, BUILD_TASK, 2, true) });
+                await refusalOf(w.handler.handleCmsisCommand({ action: 'build', timeoutMs: 4_000 }), 'TASK_FAILED');
+                assert.strictEqual(await textAnswer(w.handler.handleCmsisCommand({ action: 'stop_build' })),
+                    'CMSIS \'stop_build\' on HE: no build is running in this window; the result of build job b-1 was still being checked by a diagnostic '
+                    + 're-run of cbuild, which is no CMSIS task — it is stopped now, and cmsis_action {action:\'status\'} shows what it found before the stop.');
+                assert.strictEqual(requests, 1);
+                assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'status' })),
+                    /\nBuild job b-1 failed: The diagnostic re-run of cbuild with --log was cut off: cmsis_action stop_build stopped it/);
+                assert.strictEqual(await textAnswer(w.handler.handleCmsisCommand({ action: 'stop_build' })),
+                    'CMSIS \'stop_build\' on HE: nothing to stop — no build is running in this window.');
+                assert.strictEqual(requests, 1, 'with nothing being checked, nothing is asked to stop');
+            });
+
+            test('stop_build terminates what the command left of a build from the CMSIS view, counts it as stopped whatever its exit code, and says when one survives', async () => {
+                const w = jobWorld();
+                solutionOn('HE', { 'cmsis-csolution.stopBuild': () => undefined });
+                // Started in the panel, not by a call: CMSIS Solution's Stop Build goes first, and here it ends nothing.
+                const execution = w.tasks.start(w.tasks.execution(BUILD_TASK));
                 assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'stop_build' })),
                     /^CMSIS 'stop_build' on HE: stopped 'cbuild demo\.csolution\.yml --active HE' \(ended [\d.]+ s after the stop request; 'cbuild demo\.csolution\.yml --active HE' needed a second terminate; job b-1\)\./);
-                assert.strictEqual(execution?.terminateCalls, 1);
+                assert.strictEqual(execution.terminateCalls, 1);
                 const stopped = w.tracker.last('build');
                 assert.strictEqual(stopped?.state, 'cancelled', 'ended without an exit code after the stop request: stopped');
                 assert.strictEqual(stopped?.executions[0].stopRequested, true);
@@ -3900,10 +4428,9 @@ suite('DebuggingHandler', () => {
                     fs.mkdirSync(path.join(dir, 'out'));
                     cbuildRun('CMSIS-DAP@pyOCD', path.join(dir, 'out', relative));
                     let answer = relative;
-                    const extension: SolutionCommands = {
+                    const extension: SolutionSource = {
                         extensionActive: () => true,
-                        commands: async () => [GET_CBUILD_RUN_FILE],
-                        execute: async () => answer,
+                        api: () => ({ getCbuildRunFile: async () => answer }) as unknown as SolutionApi,
                     };
                     const w = tasksWorld({
                         activeCbuildRunFile: () => activeCbuildRunFile(extension),
@@ -3916,7 +4443,7 @@ suite('DebuggingHandler', () => {
                     let updates = 0;
                     solutionOn('HE', {
                         'cmsis-csolution.getSolutionFile': () => solution,
-                        [GET_CBUILD_RUN_FILE]: () => {
+                        'cmsis-csolution.getCbuildRunFile': () => {
                             asked++;
                             return answer;
                         },
@@ -4009,21 +4536,156 @@ suite('DebuggingHandler', () => {
                 assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'run' })),
                     /^✅ CMSIS 'run' on HE: 'CMSIS Run' started and stays active — with a probe adapter it hosts the GDB server \(job g-1\); nothing was built or programmed\. The flash is untouched; the pyOCD task resets the target and lets the firmware run \(--reset-run\), the J-Link task leaves it running as it was \(-nohalt\)\. The FVP task starts the model with the last-built image and hosts no GDB server: there, use load_and_debug for a session\. cmsis_action attach to debug; cmsis_action stop_run frees the probe\.$/);
 
-                const failing = jobWorld();
-                again();
+                for (const exitCode of [1, 0]) {
+                    const failing = jobWorld();
+                    again();
+                    solutionOn('HE', {
+                        'cmsis-csolution.cmsisRun': () => {
+                            const run = failing.tasks.execution(PYOCD_RUN_TASK);
+                            setTimeout(() => {
+                                failing.tasks.start(run);
+                                failing.tasks.finish(run, exitCode);
+                            }, 5);
+                        },
+                    });
+                    const failed = await refusalOf(failing.handler.handleCmsisCommand({ action: 'run' }), 'TASK_FAILED');
+                    assert.match(failed.message, new RegExp(`^❌ CMSIS 'run' FAILED on HE — 'CMSIS Run' ended with code ${exitCode} after [\\d.]+ s; `
+                        + 'it hosts the GDB server and must stay up \\(job g-1\\)\\.$'), 'a GDB server that ends at once failed, exit 0 included (#73)');
+                    assert.ok(failed.hint?.startsWith('A GDB server that ends at once usually finds the probe or its port taken, or no probe at all.'), failed.hint);
+                    assert.ok(failed.hint?.includes('which this window did not capture: ask the user for its last lines'), failed.hint);
+                }
+            });
+
+            test('load_and_run on an FVP: a model that ends by itself with exit 0 inside the grace completed the run, with its output; status shows it again (#134)', async () => {
+                const w = jobWorld();
+                const shell = new FakeShell();
+                const attached = attachRunOutput(w.tracker, shell, w.clock);
                 solutionOn('HE', {
-                    'cmsis-csolution.cmsisRun': () => {
-                        const run = failing.tasks.execution(shellTask('CMSIS Run'));
+                    'cmsis-csolution.cmsisLoadAndRun': () => {
+                        const load = w.tasks.execution(shellTask('CMSIS Load'));
                         setTimeout(() => {
-                            failing.tasks.start(run);
-                            failing.tasks.finish(run, 1);
+                            w.tasks.start(load);
+                            w.tasks.finish(load, 0);
+                            const command = shell.start(FVP_COMMAND_LINE);
+                            const run = w.tasks.start(w.tasks.execution(FVP_RUN_TASK));
+                            command.write('telnetterminal0: Listening for serial connection on port 5000\r\nTest_result: PASS\r\n');
+                            setTimeout(() => {
+                                // VS Code reports the end of the task's process before the terminal's last data.
+                                w.tasks.finish(run, 0);
+                                setTimeout(() => {
+                                    command.write('\x04\r\nInfo: Simulation is stopping. Reason: EOT received.\r\n');
+                                    command.end();
+                                }, 2);
+                            }, 20);
                         }, 5);
                     },
                 });
-                const failed = await refusalOf(failing.handler.handleCmsisCommand({ action: 'run' }), 'TASK_FAILED');
-                assert.match(failed.message, /^❌ CMSIS 'run' FAILED on HE — 'CMSIS Run' ended with code 1 after [\d.]+ s; it hosts the GDB server and must stay up \(job g-1\)\.$/);
-                assert.ok(failed.hint?.startsWith('A GDB server that ends at once usually finds the probe or its port taken, or no probe at all.'), failed.hint);
-                assert.ok(failed.hint?.includes('which no tool reads: ask the user for its last lines'), failed.hint);
+                const answer = await w.handler.handleCmsisCommand({ action: 'load_and_run' });
+                assert.ok(isToolReply(answer) && answer.status === 'ok', JSON.stringify(answer));
+                assert.match(answer.text, /^✅ CMSIS 'load_and_run' on HE: 'CMSIS Load' exited 0 after [\d.]+ s, then 'CMSIS Run' ended by itself with exit code 0 after [\d.]+ s — the run completed, and nothing hosts a GDB server now \(job r-1\)\. An exit code is no test result: check the application's own result line in the output below\.\nOutput of 'CMSIS Run' \(4 lines\):\ntelnetterminal0: Listening for serial connection on port 5000\nTest_result: PASS\n\nInfo: Simulation is stopping\. Reason: EOT received\.$/);
+                assert.ok(!/probe|PROBE|stop_run/.test(answer.text), 'no probe troubleshooting for a run that completed');
+                const data = answer.data as { run: { exitCode: number; task: string }; output: { shownLines: number; totalLines: number; complete: boolean } };
+                assert.deepStrictEqual([data.run.task, data.run.exitCode, data.output.shownLines, data.output.totalLines, data.output.complete],
+                    ['CMSIS Run', 0, 4, 4, true]);
+                assert.strictEqual(w.tracker.last('load_and_run')?.state, 'ok');
+
+                const status = await textAnswer(w.handler.handleCmsisCommand({ action: 'status' }));
+                assert.match(status, /^No CMSIS job in flight in this window\. Last results: load_and_run on HE ✅ ended by itself, exit 0 [\d.]+ s ago \(job r-1, 'CMSIS Run'\)\.\n/);
+                assert.ok(status.endsWith('No CMSIS task is running in this window.\nOutput of \'CMSIS Run\' (4 lines):\n'
+                    + 'telnetterminal0: Listening for serial connection on port 5000\nTest_result: PASS\n\nInfo: Simulation is stopping. Reason: EOT received.'), status);
+                attached.dispose();
+            });
+
+            test('load_and_run on an FVP without a captured terminal says where the output is; a model that ends with another code fails without probe advice (#134)', async () => {
+                const w = jobWorld();
+                const script = (exitCode: number) => (): void => {
+                    const load = w.tasks.execution(shellTask('CMSIS Load'));
+                    setTimeout(() => {
+                        w.tasks.start(load);
+                        w.tasks.finish(load, 0);
+                        const run = w.tasks.start(w.tasks.execution(FVP_RUN_TASK));
+                        setTimeout(() => w.tasks.finish(run, exitCode), 20);
+                    }, 5);
+                };
+                solutionOn('HE', { 'cmsis-csolution.cmsisLoadAndRun': script(0) });
+                const answer = await w.handler.handleCmsisCommand({ action: 'load_and_run' });
+                assert.ok(isToolReply(answer) && answer.status === 'ok', JSON.stringify(answer));
+                assert.ok(answer.text.endsWith('— the run completed, and nothing hosts a GDB server now (job r-1). An exit code is no test result: check the '
+                    + 'application\'s own result line. Its output is in the \'CMSIS Run\' terminal, which this window did not capture: ask the user for its '
+                    + 'last lines.'), answer.text);
+                assert.strictEqual((answer.data as { output: unknown }).output, null);
+                again();
+
+                solutionOn('HE', { 'cmsis-csolution.cmsisLoadAndRun': script(3) });
+                const failed = await refusalOf(w.handler.handleCmsisCommand({ action: 'load_and_run' }), 'TASK_FAILED');
+                assert.match(failed.message, /^❌ CMSIS 'load_and_run' FAILED on HE — 'CMSIS Load' exited 0 after [\d.]+ s, but 'CMSIS Run', the FVP model, ended with code 3 after [\d.]+ s \(job r-2\)\.$/);
+                assert.strictEqual(failed.hint, 'The FVP model ended with that code by itself; no probe and no GDB port are involved. Its output is in the '
+                    + '\'CMSIS Run\' terminal, which this window did not capture: ask the user for its last lines.');
+            });
+
+            test('run on an FVP that keeps running: the model text, then status tells when it ended by itself and how (#134)', async () => {
+                const w = jobWorld();
+                let model: FakeExecution | undefined;
+                solutionOn('HE', {
+                    'cmsis-csolution.cmsisRun': () => {
+                        setTimeout(() => {
+                            model = w.tasks.start(w.tasks.execution(FVP_RUN_TASK));
+                        }, 5);
+                    },
+                });
+                assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'run' })),
+                    /^✅ CMSIS 'run' on HE: 'CMSIS Run' started the FVP model with the last-built image, and it keeps running \(job g-1\); nothing was built or programmed\. It hosts no GDB server: load_and_debug starts a session\. When the model ends by itself, cmsis_action \{action:'status'\} shows how it ended and what this window captured of its output; cmsis_action stop_run ends it\.$/);
+                assert.ok(model);
+                w.tasks.finish(model, 0);
+                const status = await textAnswer(w.handler.handleCmsisCommand({ action: 'status' }));
+                assert.match(status, /\n'CMSIS Run' of run job g-1 ended [\d.]+ s ago after [\d.]+ s, with exit code 0\.$/);
+            });
+
+            test('run whose Run command line says neither model nor GDB server, ending with exit 0 at once: ended — neither success nor failure, no probe advice (#134 review)', async () => {
+                const LAUNCHER_WORDS = ['/w/.vscode/start-debug-server.sh', '--port', '3333'];
+                const LAUNCHER: FixtureTask = { ...shellTask('CMSIS Run'), execution: { command: LAUNCHER_WORDS[0], args: LAUNCHER_WORDS.slice(1) } };
+                const w = jobWorld();
+                const shell = new FakeShell();
+                let captured = false;
+                const script = (exitCode: number) => (): void => {
+                    setTimeout(() => {
+                        const command = captured ? shell.start(LAUNCHER_WORDS.join(' ')) : undefined;
+                        const run = w.tasks.start(w.tasks.execution(LAUNCHER));
+                        command?.write('Starting the debug server in the background\r\n');
+                        setTimeout(() => {
+                            w.tasks.finish(run, exitCode);
+                            command?.end();
+                        }, 10);
+                    }, 5);
+                };
+                solutionOn('HE', { 'cmsis-csolution.cmsisRun': script(0) });
+                const answer = await w.handler.handleCmsisCommand({ action: 'run' });
+                assert.ok(isToolReply(answer) && answer.status === 'ok', JSON.stringify(answer));
+                assert.match(answer.text, /^⚠️ CMSIS 'run' on HE: 'CMSIS Run' ended by itself with exit code 0 after [\d.]+ s, and no GDB server or model is running now \(job g-1\)\. Its command line is neither the FVP model's, which ends when the application stops it, nor a GDB server's, which stays up, so exit 0 does not tell a run that completed from a server that went away\. Its output is in the 'CMSIS Run' terminal, which this window did not capture: ask the user for its last lines to tell which\.$/);
+                assert.ok(!/✅|must stay up|the run completed|probe|PROBE|stop_run/.test(answer.text), answer.text);
+                assert.strictEqual((answer.data as { job: { state: string } }).job.state, 'ended');
+                assert.strictEqual(w.tracker.last('run')?.state, 'ended');
+                const status = await textAnswer(w.handler.handleCmsisCommand({ action: 'status' }));
+                assert.match(status, /^No CMSIS job in flight in this window\. Last results: run on HE ⚠️ ended by itself, exit 0, nothing running [\d.]+ s ago \(job g-1, 'CMSIS Run'\)\.\n/);
+                again();
+
+                // With its terminal captured, its output is there to tell which it was.
+                const attached = attachRunOutput(w.tracker, shell, w.clock);
+                captured = true;
+                solutionOn('HE', { 'cmsis-csolution.cmsisRun': script(0) });
+                const shown = await w.handler.handleCmsisCommand({ action: 'run' });
+                assert.ok(isToolReply(shown) && shown.status === 'ok', JSON.stringify(shown));
+                assert.ok(shown.text.endsWith('a server that went away. Its output below tells which.\nOutput of \'CMSIS Run\' (1 line):\n'
+                    + 'Starting the debug server in the background'), shown.text);
+                attached.dispose();
+                again();
+
+                // Another exit code of a Run that says neither is a failure, without the claim that it hosts a GDB server.
+                captured = false;
+                solutionOn('HE', { 'cmsis-csolution.cmsisRun': script(1) });
+                const failed = await refusalOf(w.handler.handleCmsisCommand({ action: 'run' }), 'TASK_FAILED');
+                assert.match(failed.message, /^❌ CMSIS 'run' FAILED on HE — 'CMSIS Run' ended with code 1 after [\d.]+ s \(job g-3\)\.$/);
+                assert.strictEqual(w.tracker.last('run')?.state, 'failed');
             });
 
             test('load_and_debug: a failed pre-launch Load is the answer before any session probe; a good one leads the result', async () => {
@@ -4297,49 +4959,39 @@ suite('DebuggingHandler', () => {
                 });
             });
 
-            test('refresh: the panel\'s Refresh, then csolution\'s messages from the rewritten index; an index that stays as it was answers running', async () => {
-                const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cda-refresh-'));
-                try {
-                    const index = path.join(dir, 'demo.cbuild-idx.yml');
-                    const idx = (errors: string[], warnings: string[]): string => [
-                        'build-idx:', '  csolution: demo.csolution.yml', '  messages:',
-                        ...(errors.length > 0 ? ['    errors:', ...errors.map((message) => `      - "${message}"`)] : []),
-                        ...(warnings.length > 0 ? ['    warnings:', ...warnings.map((message) => `      - "${message}"`)] : []),
-                        '',
-                    ].join('\n');
-                    fs.writeFileSync(index, idx(['file \'RTE/CMSIS/RTX_Config.c\' not found; use --update-rte'], []));
-                    let next = idx([], ['file \'RTE/CMSIS_Driver_Validation/DV_USART_Config.h.base\' not found; base version unknown']);
-                    let refreshes = 0;
-                    const rewrites = (): void => {
-                        refreshes++;
-                        setTimeout(() => fs.writeFileSync(index, next), 20);
-                    };
-                    solutionOn('HE', {
-                        'cmsis-csolution.getSolutionFile': () => path.join(dir, 'demo.csolution.yml'),
-                        'cmsis-csolution.refresh': rewrites,
-                    });
-                    const w = jobWorld(5);
-                    assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'refresh' })),
-                        /^✅ CMSIS 'refresh' on HE: the solution was converted with the RTE update after [\d.]+ s, and demo\.cbuild-idx\.yml records 0 error\(s\), 1 warning\(s\)\. csolution's warnings:\n  warning: file 'RTE\/CMSIS_Driver_Validation\/DV_USART_Config\.h\.base' not found; base version unknown\nNext: cmsis_action build\.$/);
+            test('refresh: convertSolution with the RTE update, answered when it resolves, also when csolution leaves the index as it was', async () => {
+                const asked: unknown[] = [];
+                let answer: ApiConvertResult | 'never' = {
+                    success: true, severity: 'warning', detection: false,
+                    logMessages: { warnings: ['file \'RTE/CMSIS_Driver_Validation/DV_USART_Config.h.base\' not found; base version unknown'] },
+                };
+                const v3 = {
+                    getBoards: async () => [], getDevices: async () => [], getDraftProjects: async () => [], createNewSolution: async () => undefined,
+                    getTargets: async () => ['HE'],
+                    convertSolution: (options?: { updateRte?: boolean }) => {
+                        asked.push(options);
+                        return answer === 'never' ? new Promise<ApiConvertResult>(() => undefined) : Promise.resolve(answer);
+                    },
+                };
+                const handle = { isActive: true, version: '1.72.1', exports: { getApi: (version: number) => { if (version !== 3) { throw new Error('no'); } return v3; } }, activate: async () => undefined };
+                const w = jobWorld(5, { solutionExtension: () => handle });
+                solutionOn('HE', {
+                    'cmsis-csolution.refresh': () => { throw new Error('the panel command is no longer issued'); },
+                });
+                assert.match(await replyAnswer(w.handler.handleCmsisCommand({ action: 'refresh' }), 'ok'),
+                    /^✅ CMSIS 'refresh' on HE: csolution convert succeeded after [\d.]+ s \(0 error\(s\), 1 warning\(s\), with the RTE update\)\. csolution's messages:\n  warning: file 'RTE\/CMSIS_Driver_Validation\/DV_USART_Config\.h\.base' not found; base version unknown\nNext: cmsis_action build\.$/);
+                assert.deepStrictEqual(asked, [{ updateRte: true }]);
 
-                    next = idx(['component \'ARM::CMSIS:RTOS2:Keil RTX6\' not found'], []);
-                    const failed = await refusalOf(w.handler.handleCmsisCommand({ action: 'refresh' }), 'TASK_FAILED');
-                    assert.match(failed.message, /^❌ CMSIS 'refresh' on HE: the convert with the RTE update recorded 1 error\(s\), 0 warning\(s\) in demo\.cbuild-idx\.yml after [\d.]+ s:\n  error: component 'ARM::CMSIS:RTOS2:Keil RTX6' not found$/);
-                    assert.ok(failed.hint?.startsWith('Fix the first error'), failed.hint);
+                answer = { success: false, severity: 'error', detection: false, logMessages: { errors: ['component \'ARM::CMSIS:RTOS2:Keil RTX6\' not found'] } };
+                const failed = await refusalOf(w.handler.handleCmsisCommand({ action: 'refresh' }), 'TASK_FAILED');
+                assert.match(failed.message, /^❌ CMSIS 'refresh' on HE: csolution convert failed \(severity error, 1 error\(s\), 0 warning\(s\)\) after [\d.]+ s:\n  error: component 'ARM::CMSIS:RTOS2:Keil RTX6' not found$/);
+                assert.ok(failed.hint?.endsWith('then cmsis_action refresh again.'), failed.hint);
 
-                    again();
-                    solutionOn('HE', {
-                        'cmsis-csolution.getSolutionFile': () => path.join(dir, 'demo.csolution.yml'),
-                        'cmsis-csolution.refresh': () => {
-                            refreshes++;
-                        },
-                    });
-                    assert.match(await replyAnswer(w.handler.handleCmsisCommand({ action: 'refresh', timeoutMs: 3_000 }), 'running'),
-                        /^CMSIS 'refresh' on HE issued via 'cmsis-csolution\.refresh'; csolution has not rewritten demo\.cbuild-idx\.yml after [\d.]+ s\. /);
-                    assert.strictEqual(refreshes, 3);
-                } finally {
-                    fs.rmSync(dir, { recursive: true, force: true });
-                }
+                answer = 'never';
+                assert.match(await replyAnswer(w.handler.handleCmsisCommand({ action: 'refresh', timeoutMs: 3_000 }), 'running'),
+                    /^CMSIS 'refresh' on HE: csolution convert is still running after [\d.]+ s; it has no cancel\. It may still load or download packs /);
+                assert.strictEqual(asked.length, 3);
+                w.tracker.dispose();
             });
 
             test('a build whose csolution errors ask for --update-rte names refresh in its hint', async () => {
@@ -4360,7 +5012,7 @@ suite('DebuggingHandler', () => {
                     + 'the Refresh (Update RTE) of the CMSIS view — then cmsis_action build again.');
             });
 
-            test('activate_environment: Reactivate Environment, then the tools of the rewritten record; no rewrite answers running; refusals', async () => {
+            test('activate_environment: Reactivate Environment, then the tools of the rewritten record; an ended activation without a rewrite answers at once (#139), one still going answers running; refusals', async () => {
                 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cda-activate-'));
                 try {
                     const solutionFile = path.join(dir, 'demo.csolution.yml');
@@ -4392,16 +5044,95 @@ suite('DebuggingHandler', () => {
                     // The command reads the manifest's Uri, as the Explorer's context menu hands it; without one it throws.
                     assert.strictEqual((handed[0] as vscode.Uri | undefined)?.fsPath, vscode.Uri.file(path.join(dir, 'vcpkg-configuration.json')).fsPath);
 
+                    // An activation that has not ended (tools downloading, a prompt waiting) by the deadline: running.
                     again();
                     solutionOn('HE', {
                         'cmsis-csolution.getSolutionFile': () => solutionFile,
                         'environment-manager.reactivate': () => {
                             activations++;
+                            return new Promise<boolean>(() => undefined);
                         },
                     });
                     assert.match(await replyAnswer(w.handler.handleCmsisCommand({ action: 'activate_environment', timeoutMs: 3_000 }), 'running'),
                         /^CMSIS 'activate_environment' on HE issued via 'environment-manager\.reactivate'; CMSIS Solution has not rewritten \.cmsis\/tools-environment\.yml after [\d.]+ s\. /);
                     assert.strictEqual(activations, 2);
+
+                    // An activation that ended without a rewrite (#139): the environment was current; answered after the grace, not at the deadline.
+                    again();
+                    solutionOn('HE', {
+                        'cmsis-csolution.getSolutionFile': () => solutionFile,
+                        'environment-manager.reactivate': () => {
+                            activations++;
+                            return new Promise<boolean>((done) => setTimeout(() => done(true), 50));
+                        },
+                    });
+                    const startedAt = Date.now();
+                    assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'activate_environment', timeoutMs: 600_000 })),
+                        /^✅ CMSIS 'activate_environment' on HE: the Arm Tools Environment Manager resolved vcpkg-configuration\.json after [\d.]+ s; \.cmsis\/tools-environment\.yml did not change, so the environment was presumably current already \(CMSIS Solution rewrites the record only when it changes\)\. Tools of the CMSIS tasks:\n  CMSIS-Toolbox 2\.15\.1\n  tools\.kitware\.cmake\/3\.31\.5\/bin\nNext: cmsis_action build\.$/);
+                    assert.ok(Date.now() - startedAt < 10_000, `answered ${Date.now() - startedAt} ms after the call, not at its deadline`);
+                    assert.strictEqual(activations, 3);
+
+                    // The Environment Manager resolves false when the activation failed.
+                    again();
+                    solutionOn('HE', {
+                        'cmsis-csolution.getSolutionFile': () => solutionFile,
+                        'environment-manager.reactivate': () => Promise.resolve(false),
+                    });
+                    const failed = await refusalOf(w.handler.handleCmsisCommand({ action: 'activate_environment', timeoutMs: 600_000 }), 'TASK_FAILED');
+                    assert.match(failed.message, /^❌ CMSIS 'activate_environment' on HE: the Arm Tools Environment Manager reports that the activation of vcpkg-configuration\.json failed after [\d.]+ s; \.cmsis\/tools-environment\.yml was not rewritten\.$/);
+                    assert.ok(failed.hint?.startsWith('Ask the user for the reason the Arm Tools output channel'), failed.hint);
+
+                    // A command that fails after the kick-off ends the activation as well: its failure is the answer.
+                    again();
+                    solutionOn('HE', {
+                        'cmsis-csolution.getSolutionFile': () => solutionFile,
+                        'environment-manager.reactivate': () => new Promise((_, fail) => setTimeout(() => fail(new Error('vcpkg exited 1')), 1_000)),
+                    });
+                    const late = await refusalOf(w.handler.handleCmsisCommand({ action: 'activate_environment', timeoutMs: 600_000 }), 'TASK_FAILED');
+                    assert.ok(late.message.includes('vcpkg exited 1'), late.message);
+
+                    // The record stays as it is when the environment did not change: the Environment Manager's event
+                    // ends the wait (FRDM-MCXA156 run, 2026-11-17), even where the command settles at once; its failure event is a failure.
+                    const listeners: { activate?: () => void; fail?: () => void } = {};
+                    const manager = {
+                        onDidActivate: (listener: () => void) => { listeners.activate = listener; return { dispose: () => { listeners.activate = undefined; } }; },
+                        onDidFailActivation: (listener: () => void) => { listeners.fail = listener; return { dispose: () => { listeners.fail = undefined; } }; },
+                    };
+                    const extensions = vscode.extensions as { getExtension: typeof vscode.extensions.getExtension };
+                    const realGetExtension = extensions.getExtension;
+                    extensions.getExtension = ((id: string) => (id === 'Arm.environment-manager'
+                        ? { exports: { getApi: (version: number) => (version === 1 ? manager : undefined) } }
+                        : realGetExtension(id))) as typeof vscode.extensions.getExtension;
+                    try {
+                        again();
+                        solutionOn('HE', {
+                            'cmsis-csolution.getSolutionFile': () => solutionFile,
+                            'environment-manager.reactivate': () => { setTimeout(() => listeners.activate?.(), 20); },
+                        });
+                        assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'activate_environment', timeoutMs: 30_000 })),
+                            /^✅ CMSIS 'activate_environment' on HE: the Arm Tools Environment Manager resolved vcpkg-configuration\.json after [\d.]+ s; \.cmsis\/tools-environment\.yml did not change, so the environment was presumably current already \(CMSIS Solution rewrites the record only when it changes\)\. Tools of the CMSIS tasks:\n  CMSIS-Toolbox 2\.15\.1\n  tools\.kitware\.cmake\/3\.31\.5\/bin\nNext: cmsis_action build\.$/);
+                        assert.strictEqual(listeners.activate, undefined, 'the listener is disposed');
+
+                        again();
+                        solutionOn('HE', {
+                            'cmsis-csolution.getSolutionFile': () => solutionFile,
+                            'environment-manager.reactivate': () => { setTimeout(() => listeners.fail?.(), 20); },
+                        });
+                        const failedActivation = await refusalOf(w.handler.handleCmsisCommand({ action: 'activate_environment', timeoutMs: 30_000 }), 'TASK_FAILED');
+                        assert.match(failedActivation.message, /^❌ CMSIS 'activate_environment' on HE: the Arm Tools Environment Manager reports that the activation of vcpkg-configuration\.json failed after /);
+                    } finally {
+                        extensions.getExtension = realGetExtension;
+                    }
+
+                    // The record is missing after the activation ended: said, with where it was looked for.
+                    fs.rmSync(record);
+                    again();
+                    solutionOn('HE', {
+                        'cmsis-csolution.getSolutionFile': () => solutionFile,
+                        'environment-manager.reactivate': () => Promise.resolve(true),
+                    });
+                    assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'activate_environment', timeoutMs: 600_000 })),
+                        /^⚠️ CMSIS 'activate_environment' on HE: the Arm Tools Environment Manager resolved vcpkg-configuration\.json after [\d.]+ s, but CMSIS Solution has not written \.cmsis\/tools-environment\.yml \(looked for .*tools-environment\.yml\) 5 s after it ended\. /);
 
                     // Without the Environment Manager the command is not registered: refused before anything runs.
                     again();
@@ -4907,8 +5638,9 @@ suite('DebuggingHandler', () => {
             const managers: GdbPortReservations[] = [];
             const trackers: CmsisJobTracker[] = [];
             const otherStart = { what: 'launch' as const, subject: 'Other window not started', configuration: 'Other launch' };
-            const reservationManager = (): GdbPortReservations => {
-                const manager = new GdbPortReservations(path.join(dir, 'reservations'));
+            /** A window's reservations in the suite's shared directory; `now` is its clock (the ages a take-over waits for). */
+            const reservationManager = (now?: () => number): GdbPortReservations => {
+                const manager = new GdbPortReservations(path.join(dir, 'reservations'), process.pid, undefined, undefined, now);
                 managers.push(manager);
                 return manager;
             };
@@ -4940,11 +5672,15 @@ suite('DebuggingHandler', () => {
                 fs.rmSync(dir, { recursive: true, force: true });
             });
 
-            /** A window with that folder open; `holder` answers for each GDB port a call asks about, which `asked` records. */
+            /**
+             * A window with that folder open; `holder` answers for each GDB port a call asks about, which `asked` records.
+             * `replaced` overrides more of the host.
+             */
             const portWorld = (
                 holder: (port: number) => GdbPortHolder | undefined | Promise<GdbPortHolder | undefined>,
                 reservations?: GdbPortReservations,
                 command: (name: string) => unknown = () => undefined,
+                replaced: Partial<HandlerHost> = {},
             ) => {
                 const clock = fastClock(20);
                 const tasks = new FakeTasks();
@@ -4966,6 +5702,7 @@ suite('DebuggingHandler', () => {
                     'cmsis-csolution.cmsisLoadAndDebug': record('load_and_debug'),
                     'cmsis-csolution.cmsisRun': record('run'),
                     'cmsis-csolution.cmsisLoadAndRun': record('load_and_run'),
+                    'cmsis-csolution.cmsisStopRun': record('stop_run'),
                 });
                 const handler = handlerFor(x, {
                     ...clock,
@@ -4976,7 +5713,11 @@ suite('DebuggingHandler', () => {
                         asked.push(port);
                         return holder(port);
                     },
-                    ...(reservations ? { reserveGdbPort: (port, start, group) => reservations.acquire(port, start, 'ws', group) } : {}),
+                    ...(reservations ? {
+                        reserveGdbPort: (port, start, group, takeOver) => reservations.acquire(port, start, 'ws', group, takeOver),
+                        pendingGdbStarts: () => reservations.pending(),
+                    } : {}),
+                    ...replaced,
                 }, 5, {});
                 return { handler, asked, issued, x, tasks, tracker };
             };
@@ -5160,22 +5901,60 @@ suite('DebuggingHandler', () => {
                 }
             });
 
-            test('a pre-launch Load that fails after the running reply releases the reservation after its execution is removed', async () => {
-                writeVscode('launch.json', { configurations: [{ ...PYOCD_LAUNCH, preLaunchTask: 'CMSIS Load' }] });
-                const owner = reservationManager();
-                const other = reservationManager();
-                let execution: FakeExecution | undefined;
-                const w = portWorld(() => undefined, owner, () => {
-                    execution = w.tasks.start(w.tasks.execution({ name: 'CMSIS Load', source: 'Workspace', definition: { type: 'shell' } }));
-                });
-                await replyAnswer(w.handler.handleCmsisCommand({ action: 'load_and_debug', timeoutMs: 4_000 }), 'running');
-                assert.ok(execution);
-                assertReserved(other, 3333);
-                w.tasks.finish(execution, 1);
-                assertReserved(other, 3333);
-                await delay(0);
-                assert.deepStrictEqual(w.tracker.liveExecutions(), []);
-                assertAvailable(other, 3333);
+            /** With debug.onTaskErrors `abort` or `showErrors` VS Code ends the launch itself; `prompt`, the default, is below (#127 review). */
+            test('a pre-launch Load that fails after the running reply releases the reservation once VS Code ends that launch itself', async () => {
+                for (const onTaskErrors of ['abort', 'showErrors']) {
+                    writeVscode('launch.json', { configurations: [{ ...PYOCD_LAUNCH, preLaunchTask: 'CMSIS Load' }] });
+                    const owner = reservationManager();
+                    const other = reservationManager();
+                    let execution: FakeExecution | undefined;
+                    const w = portWorld(() => undefined, owner, () => {
+                        execution = w.tasks.start(w.tasks.execution({ name: 'CMSIS Load', source: 'Workspace', definition: { type: 'shell' } }));
+                    }, { debugTaskErrors: () => onTaskErrors });
+                    await replyAnswer(w.handler.handleCmsisCommand({ action: 'load_and_debug', timeoutMs: 4_000 }), 'running');
+                    assert.ok(execution);
+                    assertReserved(other, 3333);
+                    w.tasks.finish(execution, 1);
+                    assertReserved(other, 3333);
+                    await delay(0);
+                    assert.deepStrictEqual(w.tracker.liveExecutions(), []);
+                    assertAvailable(other, 3333);
+                }
+            });
+
+            test('a failed start frees its port although an unrelated task or session was alive when it failed, once that one has ended', async () => {
+                for (const bystander of ['task', 'session'] as const) {
+                    writeVscode('launch.json', { configurations: [{ ...PYOCD_LAUNCH, preLaunchTask: 'CMSIS Load' }] });
+                    const owner = reservationManager();
+                    const other = reservationManager();
+                    let load: FakeExecution | undefined;
+                    const w = portWorld(() => undefined, owner, () => {
+                        load = w.tasks.start(w.tasks.execution({ name: 'CMSIS Load', source: 'Workspace', definition: { type: 'shell' } }));
+                    }, { debugTaskErrors: () => 'abort' });
+                    await replyAnswer(w.handler.handleCmsisCommand({ action: 'load_and_debug', timeoutMs: 4_000 }), 'running');
+                    assert.ok(load);
+                    // What has nothing to do with this launch begins before its Load fails: a Run that serves no GDB port, a session of another kind.
+                    let run: FakeExecution | undefined;
+                    if (bystander === 'task') {
+                        run = w.tasks.start(w.tasks.execution({ name: 'CMSIS Run', source: 'Workspace', definition: { type: 'shell' } }));
+                    } else {
+                        w.x.session = true;
+                    }
+                    w.tasks.finish(load, 1);
+                    await delay(50);
+                    assertReserved(other, 3333);
+                    assert.deepStrictEqual(owner.pending().map((start) => start.ports), [[3333]], 'nothing is released under a live task or session');
+                    if (run) {
+                        w.tasks.finish(run, 0);
+                    } else {
+                        w.x.session = false;
+                    }
+                    // The window's port watch saw nothing on the port: it never took the reservation over.
+                    owner.observe([]);
+                    await delay(200);
+                    assert.deepStrictEqual(owner.pending(), [], bystander);
+                    assertAvailable(other, 3333);
+                }
             });
 
             test('a completed single-task Load+Run releases its port, but successful pre-launch Load retains it for the pending session', async () => {
@@ -5204,6 +5983,374 @@ suite('DebuggingHandler', () => {
                         assertAvailable(other, port);
                     }
                 }
+            });
+
+            /**
+             * Issue #127: an FVP load_and_debug answered running, but VS Code never started its launch, and its GDB port stayed
+             * reserved: the next load_and_debug was refused as if another window held it, stop_debugging found no session,
+             * stop_run no task, and only a window reload released it. Yet a reservation must stay while the start it covers may
+             * still begin (review of #127): VS Code takes a launch up only after awaits of its own, so a stop that comes first
+             * cancels nothing; a CMSIS Run task starts once CMSIS Solution has fetched the tasks; after a failed pre-launch task
+             * VS Code may still "Debug Anyway". No late start passes this window's guard, so only evidence ends a reservation,
+             * and the window's next start takes its own pending one over.
+             */
+            suite('a start that may still begin keeps its port; the window\'s next start takes it over (#127)', () => {
+                const FVP_RUN_FILE = 'cbuild-run:\n  debugger:\n    name: Arm-FVP\n    gdbserver:\n      - port: 3333\n';
+                /** The ST-Link debugger of the suite's setup: its CMSIS Run listens on 3334. */
+                const PYOCD_RUN_FILE = 'cbuild-run:\n  debugger:\n    name: ST-Link@pyOCD\n    gdbserver:\n      - port: 3334\n';
+                const AGE = '[\\d.]+ (?:s|min)';
+                /** Reservations on a clock as fast as the window's, so that a pending start outgrows the take-over wait in the test's time. */
+                const fastOwner = (): GdbPortReservations => reservationManager(fastClock(20).now);
+
+                /** load_and_debug on the FVP, whose launch never starts a session: its `running` reply. */
+                const pendingLaunch = async (w: ReturnType<typeof portWorld>): Promise<string> => {
+                    w.x.sessionStatus = status('no-session');
+                    return replyAnswer(w.handler.handleCmsisCommand({ action: 'load_and_debug', timeoutMs: 30_000 }), 'running');
+                };
+
+                test('a launch VS Code takes up only after stop_debugging keeps its port until its session has come and gone', async () => {
+                    fs.writeFileSync(path.join(dir, 'demo+HE.cbuild-run.yml'), FVP_RUN_FILE);
+                    const owner = reservationManager();
+                    const other = reservationManager();
+                    const w = portWorld(() => undefined, owner);
+                    await pendingLaunch(w);
+                    assert.match(await textAnswer(w.handler.handleStopDebugging()), new RegExp('^Nothing to stop — no debug session is active\\. Pending: '
+                        + `this window's launch of 'Arm-FVP@GDB \\(launch\\)' \\(GDB port 3333, reserved ${AGE} ago\\), which has started no debug `
+                        + 'session\\. VS Code was asked to cancel what it still prepares of that launch, as the Debug toolbar\'s Stop does\\. Its port '
+                        + 'stays reserved for this window, since a cancel does not reach a launch VS Code has not taken up yet: the next start here '
+                        + 'takes it over, and a reload of the window frees it\\.$'));
+                    assert.deepStrictEqual(w.x.argsOf('cancelPendingStarts'), [[]]);
+                    assert.deepStrictEqual(w.x.argsOf('stopDebugging'), [], 'no session was there to stop');
+                    assertReserved(other, 3333);
+                    // VS Code takes the launch up only now: its adapter starts, the session runs and ends.
+                    owner.adoptPort(3333);
+                    owner.observe([{ port: 3333, source: 'session', label: 'Arm-FVP@GDB (launch)' }]);
+                    assertReserved(other, 3333);
+                    owner.observe([]);
+                    assertAvailable(other, 3333);
+                    assert.strictEqual(await textAnswer(w.handler.handleStopDebugging()), 'Nothing to stop — no debug session is active.');
+                    assert.strictEqual(w.x.argsOf('cancelPendingStarts').length, 1, 'nothing pending, nothing to cancel');
+                });
+
+                test('a CMSIS Run whose task has not started keeps its port after its job settled and after stop_run, until the task has run', async () => {
+                    fs.writeFileSync(path.join(dir, 'demo+HE.cbuild-run.yml'), PYOCD_RUN_FILE);
+                    const owner = reservationManager();
+                    const other = reservationManager();
+                    const w = portWorld(() => undefined, owner);
+                    await replyAnswer(w.handler.handleCmsisCommand({ action: 'run', timeoutMs: 2_000 }), 'running');
+                    assert.ok(!(await textAnswer(w.handler.handleGetSessionStatus())).includes('Pending CMSIS Run'), 'while its job is open, the status shows the job');
+                    // CMSIS Solution still fetches the tasks: the job settles as not started, the task may come later.
+                    await delay(800);
+                    assert.strictEqual(w.tracker.last('run')?.state, 'not-started');
+                    assertReserved(other, 3334);
+                    assert.match(await textAnswer(w.handler.handleGetSessionStatus()), new RegExp(`^Pending CMSIS Run: it reserved GDB port 3334 ${AGE} ago, `
+                        + 'and no CMSIS Run task has started yet\\. The port stays reserved for this window while that task may still start: a new start '
+                        + 'here takes it over\\.$', 'm'));
+                    const stopped = await textAnswer(w.handler.handleCmsisCommand({ action: 'stop_run', timeoutMs: 30_000 }));
+                    assert.ok(stopped.startsWith('CMSIS \'stop_run\' on HE: no CMSIS task of a run was running in this window.'), stopped);
+                    assertReserved(other, 3334);
+                    owner.observe([{ port: 3334, source: 'cmsis-run', label: 'CMSIS Run', server: 'pyOCD' }]);
+                    assertReserved(other, 3334);
+                    owner.observe([]);
+                    assertAvailable(other, 3334);
+                });
+
+                test('a CMSIS Run that settles as not started while its call waits keeps its port', async () => {
+                    fs.writeFileSync(path.join(dir, 'demo+HE.cbuild-run.yml'), PYOCD_RUN_FILE);
+                    const owner = reservationManager();
+                    const other = reservationManager();
+                    const w = portWorld(() => undefined, owner);
+                    await refusalOf(w.handler.handleCmsisCommand({ action: 'run', timeoutMs: 30_000 }), 'TASK_FAILED');
+                    await delay(0);
+                    assertReserved(other, 3334);
+                });
+
+                test('a pre-launch Load that fails keeps the port while VS Code may still debug anyway', async () => {
+                    for (const onTaskErrors of ['prompt', 'debugAnyway']) {
+                        fs.writeFileSync(path.join(dir, 'demo+HE.cbuild-run.yml'), PYOCD_RUN_FILE);
+                        writeVscode('launch.json', { configurations: [{ ...PYOCD_LAUNCH, preLaunchTask: 'CMSIS Load' }] });
+                        const owner = reservationManager();
+                        const other = reservationManager();
+                        let execution: FakeExecution | undefined;
+                        const w = portWorld(() => undefined, owner, () => {
+                            execution = w.tasks.start(w.tasks.execution({ name: 'CMSIS Load', source: 'Workspace', definition: { type: 'shell' } }));
+                        }, { debugTaskErrors: () => onTaskErrors });
+                        await replyAnswer(w.handler.handleCmsisCommand({ action: 'load_and_debug', timeoutMs: 4_000 }), 'running');
+                        assert.ok(execution);
+                        w.tasks.finish(execution, 1);
+                        await delay(0);
+                        assertReserved(other, 3333);
+                        // The next setting starts from a free port, as after a reload of the window.
+                        owner.dispose();
+                    }
+                });
+
+                test('a pre-launch Load that ends without an exit code ends the launch whatever the setting says: its port is free', async () => {
+                    fs.writeFileSync(path.join(dir, 'demo+HE.cbuild-run.yml'), PYOCD_RUN_FILE);
+                    writeVscode('launch.json', { configurations: [{ ...PYOCD_LAUNCH, preLaunchTask: 'CMSIS Load' }] });
+                    const owner = reservationManager();
+                    const other = reservationManager();
+                    let execution: FakeExecution | undefined;
+                    const w = portWorld(() => undefined, owner, () => {
+                        execution = w.tasks.start(w.tasks.execution({ name: 'CMSIS Load', source: 'Workspace', definition: { type: 'shell' } }));
+                    });
+                    await replyAnswer(w.handler.handleCmsisCommand({ action: 'load_and_debug', timeoutMs: 4_000 }), 'running');
+                    assert.ok(execution);
+                    w.tasks.finish(execution, undefined);
+                    await delay(0);
+                    assert.strictEqual(w.tracker.last('load_and_debug')?.state, 'cancelled');
+                    assertAvailable(other, 3333);
+                });
+
+                test('a start_debugging launch VS Code accepted keeps its port while its session is listed, and frees it once the session is gone', async () => {
+                    writeVscode('launch.json', { configurations: [PYOCD_LAUNCH] });
+                    for (const listed of [true, false]) {
+                        const owner = reservationManager();
+                        const other = reservationManager();
+                        const w = portWorld(() => undefined, owner);
+                        w.x.sessionStatus = status(listed ? 'initializing' : 'no-session');
+                        w.x.startDebuggingByName = async () => {
+                            w.x.session = listed;
+                            return true;
+                        };
+                        const failed = await refusalOf(w.handler.handleStartDebugging({ workingDirectory: dir, configurationName: PYOCD_LAUNCH.name }));
+                        assert.match(failed.message, /failed to become active within timeout period/);
+                        if (listed) {
+                            // The wait ran out on a session that is there: the port is its own until it ends.
+                            assertReserved(other, 3333);
+                            w.x.session = false;
+                            owner.observe([{ port: 3333, source: 'session', label: PYOCD_LAUNCH.name }]);
+                            owner.observe([]);
+                        }
+                        assertAvailable(other, 3333);
+                    }
+                });
+
+                test('a start_debugging launch keeps its port across stop_debugging until VS Code answers that it did not start', async () => {
+                    writeVscode('launch.json', { configurations: [PYOCD_LAUNCH] });
+                    const owner = reservationManager();
+                    const other = reservationManager();
+                    const w = portWorld(() => undefined, owner);
+                    let answer: (started: boolean) => void = () => assert.fail('the start was not sent');
+                    const vscodeAnswer = new Promise<boolean>((settle) => {
+                        answer = settle;
+                    });
+                    w.x.startDebuggingByName = async (folder, name) => {
+                        w.x.note('startDebuggingByName', folder, name);
+                        return vscodeAnswer;
+                    };
+                    const starting = refusalOf(w.handler.handleStartDebugging({ workingDirectory: dir, configurationName: PYOCD_LAUNCH.name }));
+                    while (w.x.argsOf('startDebuggingByName').length === 0) {
+                        await delay(5);
+                    }
+                    assert.match(await textAnswer(w.handler.handleGetSessionStatus()), /^Pending launch: 'STLink@pyOCD \(launch\)' reserved GDB port 3333 /m);
+                    assert.match(await textAnswer(w.handler.handleStopDebugging()), /Pending: this window's launch of 'STLink@pyOCD \(launch\)'/);
+                    assert.deepStrictEqual(w.x.argsOf('cancelPendingStarts'), [[]]);
+                    assertReserved(other, 3333);
+                    // VS Code's start answers false: the evidence the reservation waited for.
+                    answer(false);
+                    assert.match((await starting).message, /Failed to start debug session with configuration 'STLink@pyOCD \(launch\)'/);
+                    assertAvailable(other, 3333);
+                });
+
+                test('a start_debugging launch VS Code refuses after a newer start took its port over gets no port back, also while the newer start\'s session runs', async () => {
+                    writeVscode('launch.json', { configurations: [PYOCD_LAUNCH] });
+                    const owner = fastOwner();
+                    const other = reservationManager();
+                    const w = portWorld(() => undefined, owner);
+                    const answers: Array<(started: boolean) => void> = [];
+                    w.x.startDebuggingByName = async (folder, name) => {
+                        w.x.note('startDebuggingByName', folder, name);
+                        return new Promise<boolean>((settle) => answers.push(settle));
+                    };
+                    const start = (): Promise<ToolText> => w.handler.handleStartDebugging({ workingDirectory: dir, configurationName: PYOCD_LAUNCH.name });
+                    const first = refusalOf(start());
+                    while (answers.length < 1) {
+                        await delay(5);
+                    }
+                    // Older than the 10 s a start is given before the window's next one takes its port over, on the owner's clock.
+                    await delay(700);
+                    const second = start();
+                    while (answers.length < 2) {
+                        await delay(5);
+                    }
+                    // The newer start's session comes up; only then VS Code answers the older start that it did not happen.
+                    w.x.session = true;
+                    w.x.sessionStatus = status('running');
+                    answers[1](true);
+                    assert.match(await textAnswer(second), /Debug session started successfully/);
+                    answers[0](false);
+                    assert.match((await first).message, /Failed to start debug session with configuration 'STLink@pyOCD \(launch\)'/);
+                    assertReserved(other, 3333);
+                    // The session ends: the port does not go back to the start that reported its end.
+                    w.x.session = false;
+                    owner.observe([{ port: 3333, source: 'session', label: PYOCD_LAUNCH.name }]);
+                    owner.observe([]);
+                    assert.deepStrictEqual(owner.pending(), []);
+                    assertAvailable(other, 3333);
+                });
+
+                test('the status tools name a pending launch; the next load_and_debug takes its port over after VS Code was asked to cancel the old launch, and no other window gets the port', async () => {
+                    fs.writeFileSync(path.join(dir, 'demo+HE.cbuild-run.yml'), FVP_RUN_FILE);
+                    const owner = fastOwner();
+                    const other = reservationManager();
+                    const order: string[] = [];
+                    const w = portWorld(() => undefined, owner, () => {
+                        order.push('command');
+                        assertReserved(other, 3333);
+                    });
+                    const cancel = w.x.cancelPendingStarts;
+                    w.x.cancelPendingStarts = async () => {
+                        order.push('cancel');
+                        return cancel();
+                    };
+                    const running = await pendingLaunch(w);
+                    assert.ok(running.endsWith(' Until a session of it has come up and ended, this window keeps GDB port 3333 reserved for it; if none '
+                        + 'comes, a new load_and_debug here takes the port over, and stop_debugging asks VS Code to cancel the launch.'), running);
+                    assertReserved(other, 3333);
+                    const line = new RegExp(`^Pending launch: 'Arm-FVP@GDB \\(launch\\)' reserved GDB port 3333 ${AGE} ago and has started no debug `
+                        + 'session yet\\. If none comes, VS Code may be waiting for the user \\(a picker or a dialog; at the first start of an FVP on '
+                        + 'Windows, an access-permission prompt\\), or it dropped the launch before its debug adapter started: ask the user what VS '
+                        + 'Code shows\\. The port stays reserved for this window while that launch may still begin: a new start here takes it over, '
+                        + 'and stop_debugging asks VS Code to cancel the launch\\.$', 'm');
+                    assert.match(await textAnswer(w.handler.handleGetSessionStatus()), line);
+                    assert.match(await textAnswer(w.handler.handleCmsisCommand({ action: 'status', timeoutMs: 2_000 })), line);
+
+                    const again = await pendingLaunch(w);
+                    assert.match(again, new RegExp(`^Took over the GDB port of this window's launch of 'Arm-FVP@GDB \\(launch\\)' \\(GDB port 3333, reserved ${AGE} `
+                        + 'ago\\), which has started no debug session; VS Code was asked to cancel that launch first\\. CMSIS \'load_and_debug\' on HE issued '));
+                    assert.deepStrictEqual(order, ['command', 'cancel', 'command'], 'the old launch is cancelled before the new one goes out');
+                    assert.deepStrictEqual(w.issued, ['load_and_debug', 'load_and_debug']);
+                    assertReserved(other, 3333);
+                });
+
+                test('a port taken over goes back to the earlier launch when the new start is over: its command failed, or its session came and went', async () => {
+                    fs.writeFileSync(path.join(dir, 'demo+HE.cbuild-run.yml'), FVP_RUN_FILE);
+                    const owner = fastOwner();
+                    const other = reservationManager();
+                    let rejectCommand = false;
+                    const w = portWorld(() => undefined, owner, () => {
+                        if (rejectCommand) {
+                            throw new Error('scripted command rejection');
+                        }
+                    });
+                    await pendingLaunch(w);
+                    const [earlier] = owner.pending();
+                    rejectCommand = true;
+                    const failed = await refusalOf(w.handler.handleCmsisCommand({ action: 'load_and_debug', timeoutMs: 30_000 }), 'TASK_FAILED');
+                    assert.match(failed.message, /scripted command rejection/);
+                    await delay(0);
+                    assertReserved(other, 3333);
+                    assert.deepStrictEqual(owner.pending().map((start) => start.since), [earlier.since], 'the earlier launch holds the port again');
+
+                    // Taken over once more; this time the session comes and goes, and the earlier launch keeps the port all the same.
+                    rejectCommand = false;
+                    await pendingLaunch(w);
+                    owner.adoptPort(3333);
+                    owner.observe([{ port: 3333, source: 'session', label: 'Arm-FVP@GDB (launch)' }]);
+                    owner.observe([]);
+                    assertReserved(other, 3333);
+                    assert.deepStrictEqual(owner.pending().map((start) => start.since), [earlier.since]);
+                    // A reload of the window ends every start of it.
+                    owner.dispose();
+                    assertAvailable(other, 3333);
+                });
+
+                test('a pending start that may still come up, or that a task of the window may still take over, refuses the next start and names what it waits for', async () => {
+                    fs.writeFileSync(path.join(dir, 'demo+HE.cbuild-run.yml'), FVP_RUN_FILE);
+                    const owner = reservationManager();
+                    const other = reservationManager();
+                    const w = portWorld(() => undefined, owner);
+                    await pendingLaunch(w);
+                    // On this clock the launch is about a second old: it may still come up.
+                    const young = await refusalOf(w.handler.handleCmsisCommand({ action: 'load_and_debug', timeoutMs: 30_000 }), 'PROBE_BUSY');
+                    assert.match(young.message, /, which this window reserved \d+ s ago for its own launch of 'Arm-FVP@GDB \(launch\)', which has not come up yet\.$/);
+                    assert.strictEqual(young.hint, 'Wait for it: get_session_status shows its session once it is up. VS Code may be waiting for the user (a picker '
+                        + 'or a dialog; at the first start of an FVP on Windows, an access-permission prompt), or it dropped the launch before its debug '
+                        + 'adapter started. A start here takes that port over once it has gone 10 s without a session or task.');
+                    assert.deepStrictEqual(w.issued, ['load_and_debug'], 'the refused call issued nothing');
+                    assertReserved(other, 3333);
+                });
+
+                test('an earlier start whose task comes up while the new start checks its port is not taken over', async () => {
+                    fs.writeFileSync(path.join(dir, 'demo+HE.cbuild-run.yml'), FVP_RUN_FILE);
+                    const owner = fastOwner();
+                    const other = reservationManager();
+                    let startTaskOnCheck = false;
+                    const w = portWorld(() => {
+                        if (startTaskOnCheck) {
+                            // The earlier start's task comes up while the new start asks who holds the port, before any port sample adopts it.
+                            startTaskOnCheck = false;
+                            w.tasks.start(w.tasks.execution({ name: 'CMSIS Run', source: 'Workspace', definition: { type: 'shell' } }));
+                        }
+                        return undefined;
+                    }, owner);
+                    await pendingLaunch(w);
+                    startTaskOnCheck = true;
+                    const refused = await refusalOf(w.handler.handleCmsisCommand({ action: 'load_and_debug', timeoutMs: 30_000 }), 'PROBE_BUSY');
+                    assert.match(refused.message, /for its own launch of 'Arm-FVP@GDB \(launch\)'; its task 'CMSIS Run' still runs\.$/);
+                    assert.deepStrictEqual(w.issued, ['load_and_debug'], 'the refused call issued nothing');
+                    assert.deepStrictEqual(w.x.argsOf('cancelPendingStarts'), [], 'nothing was cancelled');
+                    assert.strictEqual(owner.pending()[0]?.label, 'Arm-FVP@GDB (launch)', 'the earlier start keeps its reservation');
+                    assertReserved(other, 3333);
+                });
+
+                test('a pending launch whose pre-launch Load still runs is neither taken over nor cancelled', async () => {
+                    fs.writeFileSync(path.join(dir, 'demo+HE.cbuild-run.yml'), PYOCD_RUN_FILE);
+                    writeVscode('launch.json', { configurations: [{ ...PYOCD_LAUNCH, preLaunchTask: 'CMSIS Load' }] });
+                    const owner = fastOwner();
+                    const other = reservationManager();
+                    let execution: FakeExecution | undefined;
+                    const w = portWorld(() => undefined, owner, () => {
+                        execution = w.tasks.start(w.tasks.execution({ name: 'CMSIS Load', source: 'Workspace', definition: { type: 'shell' } }));
+                    });
+                    await replyAnswer(w.handler.handleCmsisCommand({ action: 'load_and_debug', timeoutMs: 4_000 }), 'running');
+                    assert.ok(execution);
+                    const refused = await refusalOf(w.handler.handleStartDebugging({ workingDirectory: dir, configurationName: PYOCD_LAUNCH.name }), 'PROBE_BUSY');
+                    assert.match(refused.message, /which this window reserved \d+ s ago for its own launch of 'STLink@pyOCD \(launch\)'; its task 'CMSIS Load' still runs\.$/);
+                    assert.strictEqual(refused.hint, 'Wait for it with cmsis_action {action:\'status\'}, or end that task with cmsis_action stop_run once the user '
+                        + 'agrees; then repeat this call.');
+                    assert.match(await textAnswer(w.handler.handleStopDebugging()), new RegExp('^Nothing to stop — no debug session is active\\. Still pending: '
+                        + `this window's launch of 'STLink@pyOCD \\(launch\\)' \\(GDB port 3333, reserved ${AGE} ago\\), which has started no debug session `
+                        + '— its task \'CMSIS Load\' still runs; cmsis_action stop_run ends that task\\.$'));
+                    assert.deepStrictEqual(w.x.argsOf('cancelPendingStarts'), [], 'nothing is cancelled under a running Load');
+                    assert.deepStrictEqual(w.x.argsOf('startDebuggingByName'), []);
+                    assertReserved(other, 3333);
+                });
+
+                test('a CMSIS Run whose job is open is not taken over; once the job settled, the status names it and a start takes it over', async () => {
+                    const clock = new ManualClock(1_000);
+                    const tracker = new CmsisJobTracker(new FakeTasks(), clock);
+                    trackers.push(tracker);
+                    const owner = reservationManager(() => clock.now());
+                    const start = { what: 'run' as const, subject: 'CMSIS \'run\' on HE not started', server: 'pyOCD' as const };
+                    owner.acquire(3334, start, 'ws', 'run-batch');
+                    const job = tracker.begin('run', 'HE');
+                    tracker.issued(job.id);
+                    const x = new ScriptedExecutor();
+                    x.session = false;
+                    const executor = x as unknown as IDebuggingExecutor;
+                    const host = { now: () => clock.now(), cmsisJobs: () => tracker, pendingGdbStarts: () => owner.pending() } as unknown as HandlerHost;
+                    assert.throws(() => startsToTakeOver(executor, host, [{ port: 3334, start }]), (caught: unknown) => caught instanceof ToolError
+                        && caught.message.endsWith(`which this window reserved 0 s ago for its own CMSIS Run; its run (job ${job.id}) has not started its task yet.`));
+                    assert.deepStrictEqual(pendingStartLines(executor, host), [], 'the job says what is going on');
+                    assert.ok(pendingStartsNote(await cancelPendingLaunches(executor, host)).endsWith(`— its run (job ${job.id}) has not started its task yet; `
+                        + 'cmsis_action {action:\'status\'} follows it.'));
+
+                    // Nothing started: the job settles as not started; the task may still come, so the port stays, open to a start of this window.
+                    clock.advance(61_000);
+                    assert.strictEqual(tracker.job(job.id)?.state, 'not-started');
+                    assert.deepStrictEqual(pendingStartLines(executor, host), ['Pending CMSIS Run: it reserved GDB port 3334 60 s ago, and no CMSIS Run task '
+                        + 'has started yet. The port stays reserved for this window while that task may still start: a new start here takes it over.']);
+                    assert.deepStrictEqual(startsToTakeOver(executor, host, [{ port: 3334, start }]).map((pending) => pending.group), ['run-batch']);
+                    assert.deepStrictEqual(x.argsOf('cancelPendingStarts'), [], 'a CMSIS Run is no launch: nothing to cancel in VS Code');
+                });
+
+                test('stop_debugging without a session and without a pending start answers as before and cancels nothing', async () => {
+                    const w = portWorld(() => undefined, reservationManager());
+                    assert.strictEqual(await textAnswer(w.handler.handleStopDebugging()), 'Nothing to stop — no debug session is active.');
+                    assert.deepStrictEqual(w.x.argsOf('cancelPendingStarts'), []);
+                });
             });
 
             test('a confirmed running Run releases after it ends even when no positive port sample ever adopted it', async () => {
@@ -5238,6 +6385,30 @@ suite('DebuggingHandler', () => {
                     assert.deepStrictEqual(w.tracker.liveExecutions(), []);
                     assert.strictEqual(w.tracker.last(action)?.state, 'running-ok', 'settled jobs do not emit another completion at task end');
                     owner.observe([]);
+                    assertAvailable(other, 3334);
+                }
+            });
+
+            test('a Run that ended by itself with exit 0 frees what its start reserved, even when the task VS Code ran says neither model nor GDB server (#134 review)', async () => {
+                // tasks.json names pyOCD's server, so its port (3334, from the cbuild-run file) is reserved before the command; the task that
+                // runs then has another command line (one the reservation did not read: a platform block, an edit in between) and ends at once.
+                const words = ['/w/.vscode/start-debug-server.sh', '--port', '3334'];
+                for (const action of ['run', 'load_and_run'] as const) {
+                    const owner = reservationManager();
+                    const other = reservationManager();
+                    const w = portWorld(() => undefined, owner, () => {
+                        if (action === 'load_and_run') {
+                            w.tasks.finish(w.tasks.start(w.tasks.execution({ name: 'CMSIS Load', source: 'Workspace', definition: { type: 'shell' } })), 0);
+                        }
+                        const run = w.tasks.start(w.tasks.execution({
+                            name: 'CMSIS Run', source: 'Workspace', definition: { type: 'shell' }, execution: { command: words[0], args: words.slice(1) },
+                        }));
+                        w.tasks.finish(run, 0);
+                    });
+                    const answer = await w.handler.handleCmsisCommand({ action, timeoutMs: 10_000 });
+                    assert.ok(isToolReply(answer) && answer.text.startsWith(`⚠️ CMSIS '${action}' on HE: `), JSON.stringify(answer));
+                    assert.strictEqual(w.tracker.last(action)?.state, 'ended');
+                    assert.deepStrictEqual(w.asked, [3334], 'the port was reserved and asked about');
                     assertAvailable(other, 3334);
                 }
             });
@@ -5620,6 +6791,73 @@ suite('DebuggingHandler', () => {
                 assert.ok(gone.endsWith('\nCOM7 released at 10:42:07 by the user in VS Code, during programming. '
                     + 'Ask the user before you reopen it with serial_open.'), gone);
                 SerialPortMock.binding.reset();
+            });
+
+            /** A pyOCD whose `--version` takes `versionSeconds`; every `load` adds a line to loads.txt and takes `loadSeconds`. */
+            const slowPyocd = (versionSeconds: number, loadSeconds: number): { extensionPath: string; loads: () => number } => {
+                const extensionPath = path.join(dir, 'arm.vscode-cmsis-debugger-1.8.0-darwin-arm64');
+                const bin = path.join(extensionPath, 'tools', 'pyocd', 'pyocd');
+                const loadsFile = path.join(dir, 'loads.txt');
+                fs.mkdirSync(path.dirname(bin), { recursive: true });
+                fs.writeFileSync(bin, `#!/bin/sh\nif [ "$1" = "--version" ]; then sleep ${versionSeconds}; echo 0.45.1; exit 0; fi\n`
+                    + `echo load >> "${loadsFile}"\nsleep ${loadSeconds}\necho "programmed 4096 bytes (16 pages) at 52.00 kB/s"\n`);
+                fs.chmodSync(bin, 0o755);
+                return { extensionPath, loads: () => (fs.existsSync(loadsFile) ? fs.readFileSync(loadsFile, 'utf8').trim().split('\n').length : 0) };
+            };
+
+            test('the least wait the tool takes leaves a budget to program with, and the tool\'s schema names it', () => {
+                assert.ok(FLASH_MIN_WAIT_MS >= FENCE_MARGIN_MS + MIN_PROGRAM_MS, 'a wait the schema accepts can program');
+                assert.ok(FLASH_MIN_WAIT_MS - (FENCE_MARGIN_MS + MIN_PROGRAM_MS) <= 1_000, 'and it is not held higher than that needs');
+                const registration = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'src', 'debugTools.ts'), 'utf8');
+                const flash = registration.slice(registration.indexOf('mcp.registerTool(\'flash\''));
+                assert.match(flash.slice(0, flash.indexOf('annotations:')), /timeoutMs: z\.number\(\)\.int\(\)\.min\(FLASH_MIN_WAIT_MS\)\.max\(600_000\)/);
+            });
+
+            test('a second flash while the first one still looks for pyOCD is refused, and pyOCD loads once', async function () {
+                if (!shellScriptsRun) {
+                    this.skip();
+                }
+                const pyocd = slowPyocd(0.3, 0.2);
+                const x = new ScriptedExecutor();
+                x.session = false;
+                const handler = handlerFor(x, flashHost(pyocd.extensionPath));
+                const first = handler.handleFlash({ cbuildRunFile: cbuildRun });
+                const second = handler.handleFlash({ cbuildRunFile: cbuildRun });
+                await refusalOf(second, 'PROBE_BUSY');
+                assert.match(await textAnswer(first), /^✅ Flash succeeded — programmed 4096 bytes/);
+                assert.strictEqual(pyocd.loads(), 1);
+                assert.match(await textAnswer(handler.handleFlash({ cbuildRunFile: cbuildRun })), /^✅ Flash succeeded/, 'the probe is free again');
+            });
+
+            test('a pyOCD lookup that uses up the wait programs nothing, and the answer says so', async function () {
+                if (!shellScriptsRun) {
+                    this.skip();
+                }
+                this.timeout(15_000);
+                // pyOCD's first start: no answer within the usual wait, one within the longer wait, 1.9 s after the call.
+                const pyocd = slowPyocd(1.6, 0);
+                const x = new ScriptedExecutor();
+                x.session = false;
+                const base = flashHost(pyocd.extensionPath);
+                const tracker = new CmsisJobTracker(new FakeTasks(), { now: () => Date.now(), startTimer: (ms, fire) => { const timer = setTimeout(fire, ms); return () => clearTimeout(timer); } });
+                const handler = handlerFor(x, {
+                    ...base, cmsisJobs: () => tracker,
+                    toolEnvironment: () => ({ ...base.toolEnvironment!(), pyocdStartMs: { usual: 300, first: 10_000 } }),
+                });
+                // 3 s of wait, 1.5 s of it kept back for the answer: 1.9 s of lookup leave no time to program.
+                const answered = await handler.handleFlash({ cbuildRunFile: cbuildRun, timeoutMs: 3_000 });
+                assert.ok(typeof answered !== 'string' && answered.status === 'timeout', JSON.stringify(answered));
+                assert.match(answered.text, /^Flash not started — nothing was programmed\. Finding the cbuild-run file and pyOCD took \d s of the 3 s wait, which leaves too little time to program\. /);
+                assert.strictEqual(pyocd.loads(), 0);
+                // The fence answers first when the lookup outlasts the wait; nothing is programmed afterwards either, and the probe is let go.
+                const late = handler.handleFlash({ cbuildRunFile: cbuildRun, timeoutMs: 1_000 });
+                const reply = await late;
+                assert.ok(typeof reply !== 'string' && reply.status === 'timeout', JSON.stringify(reply));
+                await refusalOf(handler.handleFlash({ cbuildRunFile: cbuildRun }), 'PROBE_BUSY');
+                await delay(1_500);
+                assert.strictEqual(pyocd.loads(), 0, 'no pyocd load after the timeout reply');
+                assert.deepStrictEqual(tracker.probeOwners(), [], 'the probe is free once the lookup ended');
+                tracker.dispose();
             });
 
             test('a bundled pyOCD that does not run is reported, and tools-environment.yml is the next place looked', async function () {

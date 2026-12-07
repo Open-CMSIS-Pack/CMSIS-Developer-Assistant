@@ -31,13 +31,36 @@ import { FakeExecution, FakeTasks, FixtureTask, ManualClock } from './cmsisTaskF
  * The runner of #15 over a tracker fed with fake task events: which stage
  * answers, the re-run's command line and guards (the cap, a build that
  * starts meanwhile, a build already running, no environment file, the
- * setting), and how the lines reach a waiting call and `status`. cbuild is a
- * fake: the test writes its log and ends it.
+ * setting), what a stop leaves of its lines and its log (#135), and how the
+ * lines reach a waiting call and `status`. cbuild is a fake: the test writes
+ * its log and ends it.
  */
 
 const FIXTURES = path.resolve(__dirname, '..', '..', '..', 'src', 'test', 'fixtures', 'buildinfo');
 const GCC_LOG = fs.readFileSync(path.join(FIXTURES, 'build-failed-gcc.log'), 'utf8');
 const IDX = fs.readFileSync(path.join(FIXTURES, 'Blinky.cbuild-idx.yml'), 'utf8');
+
+/** A long build's progress so far: no error line yet. */
+const PROGRESS = [
+    '(1/1) Building context: "Blinky.Debug+MPS3"',
+    'Building CMake target \'Blinky.Debug+MPS3\'',
+    '[1/900] Building CXX object CMakeFiles/Group_Kernels.dir/kernels/op_mul.cpp.obj',
+    '[2/900] Building CXX object CMakeFiles/Group_Kernels.dir/kernels/op_sub.cpp.obj',
+    '',
+].join('\n');
+
+/** What ninja and cbuild print when the stop kills the compiler under them (#135): the stop's lines, not the build's. */
+const KILL_FALLOUT = [
+    'FAILED: [code=1] CMakeFiles/Group_Kernels.dir/kernels/op_add.cpp.obj ',
+    '/opt/gcc/bin/arm-none-eabi-g++ -c kernels/op_add.cpp -o CMakeFiles/Group_Kernels.dir/kernels/op_add.cpp.obj',
+    'ninja: build stopped: subcommand failed.',
+    'error cbuild: error building \'cmake --build /w/tmp --target Blinky.Debug+MPS3\'',
+    '',
+].join('\n');
+
+/** The line a stopped re-run leaves at the end of its log. */
+const stopLine = (cause: string): string => `[cmsis-developer-assistant] This diagnostic re-run was stopped here ${cause}, before cbuild finished; `
+    + 'what ninja and cbuild printed because of the stop is left out.\n';
 
 /** A cbuild that does nothing until the test ends it. */
 class FakeChild extends EventEmitter implements DiagnosticChild {
@@ -77,8 +100,16 @@ interface World {
     host: DiagnosisHost;
     children: FakeChild[];
     killed: FakeChild[];
-    settings: { rerun: boolean; closeOnKill: boolean };
+    /** `onKill`: what the killed cbuild, ninja and compilers write before the child closes. */
+    settings: { rerun: boolean; closeOnKill: boolean; onKill?: (child: FakeChild) => void };
+    /** End the diagnosis as the extension's end does, the tracker left as it is. */
+    detach(): void;
     dispose(): void;
+}
+
+/** The log file a spawned re-run was given. */
+function logOf(child: FakeChild): string {
+    return child.args[child.args.indexOf('--log') + 1];
 }
 
 /** A solution folder with (optionally) the environment file and a cbuild, a tracker, and the diagnosis attached to it. */
@@ -112,7 +143,7 @@ function world(options: { environment?: boolean; cbuild?: boolean } = {}): World
     const tracker = new CmsisJobTracker(tasks, clock);
     const children: FakeChild[] = [];
     const killed: FakeChild[] = [];
-    const settings = { rerun: true, closeOnKill: true };
+    const settings: World['settings'] = { rerun: true, closeOnKill: true };
     const host: DiagnosisHost = {
         rerunEnabled: () => settings.rerun,
         solutionFile: async () => solution,
@@ -129,6 +160,7 @@ function world(options: { environment?: boolean; cbuild?: boolean } = {}): World
         },
         killTree: (child) => {
             killed.push(child as FakeChild);
+            settings.onKill?.(child as FakeChild);
             if (settings.closeOnKill) {
                 setImmediate(() => (child as FakeChild).emit('close', null));
             }
@@ -138,6 +170,7 @@ function world(options: { environment?: boolean; cbuild?: boolean } = {}): World
     const attached = attachBuildDiagnosis(tracker, host);
     return {
         dir, solution, tasks, clock, tracker, host, children, killed, settings,
+        detach: () => attached.dispose(),
         dispose: () => {
             attached.dispose();
             tracker.dispose();
@@ -154,6 +187,13 @@ function buildTask(w: World, definition: Record<string, unknown> = {}): FixtureT
             setup: false, buildOutputVerbosity: 'normal', downloadPacks: true, cmakeTarget: 'all', ...definition,
         },
     };
+}
+
+/** Let promise chains and `setImmediate` callbacks run for a while, for a test that asserts something did not happen. */
+async function rounds(count = 50): Promise<void> {
+    for (let round = 0; round < count; round++) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+    }
 }
 
 /** Let promise chains and `setImmediate` callbacks run until `done` holds. */
@@ -372,6 +412,18 @@ suite('build diagnosis (#15)', () => {
             + 'cmsis_action build re-runs cbuild with --log itself when it can.');
     });
 
+    test('without the file, the environment from CMSIS Solution\'s API version 3 stands in: cbuild is re-run from its directory', async () => {
+        const w = make({ environment: false });
+        const bin = path.join(w.dir, 'toolbox', 'bin').replace(/\\/g, '/');
+        w.host.apiToolsEnvironment = async () => ['cmsis-tools-environment:', '  environment:', '    path:', `      - ${bin}`, '  tools:',
+            '    - name: CMSIS-Toolbox', `      directory: ${bin}`, ''].join('\n');
+        failBuild(w);
+        await until(() => w.children.length === 1, 'cbuild was spawned from the API\'s environment');
+        // The environment names the directory with forward slashes, as CMSIS Solution writes it on Windows too.
+        assert.strictEqual(path.normalize(path.dirname(w.children[0].command)), path.join(w.dir, 'toolbox', 'bin'));
+        w.children[0].finish(1, '');
+    });
+
     test('no cbuild where the environment file says, the setting off, a clean: no re-run, each said', async () => {
         const noCbuild = make({ cbuild: false });
         const first = failBuild(noCbuild);
@@ -392,6 +444,31 @@ suite('build diagnosis (#15)', () => {
         const third = failBuild(clean, 2, { clean: true }, 'clean');
         assert.match((await diagnosed(clean, third.job.id)).diagnosis?.text ?? '', /^No error lines: a failed clean is not re-run\./);
         assert.strictEqual(clean.children.length, 0);
+    });
+
+    test('the re-run\'s cbuild is the one the CMSIS-Toolbox entry names, never one from the PATH VS Code inherited (#128)', async () => {
+        const w = make();
+        // An older toolbox first on the inherited PATH, as a legacy installation had put it on Windows.
+        const legacy = path.join(w.dir, 'legacy', 'cmsis-toolbox', 'bin');
+        fs.mkdirSync(legacy, { recursive: true });
+        fs.writeFileSync(path.join(legacy, 'cbuild'), '');
+        w.host.baseEnvironment = () => ({ PATH: `${legacy}:/usr/bin` });
+        const toolbox = path.join(w.dir, 'toolbox', 'bin').replace(/\\/g, '/');
+
+        const first = failBuild(w);
+        await until(() => w.children.length === 1, 'cbuild was spawned');
+        assert.strictEqual(w.children[0].command, path.posix.join(toolbox, 'cbuild'), 'the file\'s cbuild, by its absolute path');
+        assert.strictEqual(w.children[0].options.env.PATH, `${toolbox}:${legacy}:/usr/bin`, 'the file\'s directories before the inherited PATH');
+        w.children[0].finish(1, GCC_LOG);
+        await diagnosed(w, first.job.id);
+
+        // A file that names no CMSIS-Toolbox: no re-run, although the inherited PATH has a cbuild.
+        fs.writeFileSync(path.join(w.dir, '.cmsis', 'tools-environment.yml'),
+            'cmsis-tools-environment:\n  environment:\n    path:\n      - /opt/gcc/bin\n  tools:\n    - name: Arm GNU GDB\n      directory: /opt/gdb/bin\n');
+        const second = failBuild(w);
+        assert.match((await diagnosed(w, second.job.id)).diagnosis?.text ?? '',
+            /^No error lines: \.cmsis\/tools-environment\.yml names no CMSIS-Toolbox directory/);
+        assert.strictEqual(w.children.length, 1, 'nothing else was started');
     });
 
     test('a failed rebuild is diagnosed like a build: the re-run leaves out --rebuild, and the result names the rebuild', async () => {
@@ -421,12 +498,11 @@ suite('build diagnosis (#15)', () => {
         assert.match(idleStatus(w.tracker.recent(), w.tracker.liveExecutions(), w.clock.now()), /build on MPS3 stopped [\d.]+ s ago \(job b-1, /);
     });
 
-    test('a build or setup that starts meanwhile kills the re-run, and its result says so', async () => {
+    test('a build that starts meanwhile kills the re-run, and its result says so', async () => {
         const w = make();
         const { job } = failBuild(w);
         await until(() => w.children.length === 1, 'cbuild was spawned');
-        w.tasks.start(w.tasks.execution({ name: 'cbuild setup Blinky.csolution.yml', source: 'cmsis-csolution.build',
-            definition: { type: 'cmsis-csolution.build', setup: true } }));
+        w.tasks.start(w.tasks.execution({ name: 'cbuild other.csolution.yml', source: 'cmsis-csolution.build', definition: { type: 'cmsis-csolution.build' } }));
         assert.deepStrictEqual(w.killed, [w.children[0]], 'the new build killed the child at once');
         const done = await diagnosed(w, job.id);
         assert.strictEqual(done.diagnosis?.text, 'No error lines: the diagnostic re-run of cbuild was stopped because another build started; '
@@ -434,19 +510,270 @@ suite('build diagnosis (#15)', () => {
             + 'cmsis_action build re-runs cbuild with --log itself when it can.');
     });
 
-    test('the re-run is killed at 120 s; what its log had by then is shown', async () => {
+    suite('CMSIS Solution\'s setup task is no newer build (#138)', () => {
+        /** The setup of the issue: CMSIS Solution's database refresh after a target switch. */
+        const setupTask = (): FixtureTask => ({
+            name: 'cbuild setup Blinky.csolution.yml --target database --active MPS3 --packs --skip-convert', source: 'cmsis-csolution.build',
+            definition: { type: 'cmsis-csolution.build', setup: true },
+        });
+
+        test('a build that exited 0 while a setup starts: the check waits for the setup, then re-runs and confirms the build', async () => {
+            const w = make();
+            builtLayout(w, 'none');
+            const { job } = passBuild(w);
+            // The setup starts right after the build ended, before the check's re-run could spawn.
+            const setup = w.tasks.start(w.tasks.execution(setupTask()));
+            await rounds();
+            assert.strictEqual(w.children.length, 0, 'no re-run beside the setup');
+            assert.strictEqual(w.tracker.job(job.id)?.diagnosis?.state, 'pending');
+            w.tasks.finish(setup, 0);
+            await until(() => w.children.length === 1, 'the re-run was spawned once the setup ended');
+            w.children[0].finish(0, 'Build summary: 1 succeeded, 0 failed\n');
+            const done = await diagnosed(w, job.id);
+            assert.strictEqual(done.diagnosis?.check, 'up-to-date', done.diagnosis?.text);
+            assert.ok(!(done.diagnosis?.text ?? '').includes('another build started'), done.diagnosis?.text);
+        });
+
+        test('a failed build while a setup runs: the re-run starts only once the setup ended, and has the lines', async () => {
+            const w = make();
+            const setup = w.tasks.start(w.tasks.execution(setupTask()));
+            const { job } = failBuild(w);
+            await rounds();
+            assert.strictEqual(w.children.length, 0, 'no re-run beside the setup');
+            w.tasks.finish(setup, 0);
+            await until(() => w.children.length === 1, 'the re-run was spawned once the setup ended');
+            w.children[0].finish(1, GCC_LOG);
+            assert.strictEqual((await diagnosed(w, job.id)).diagnosis?.errorCount, 2);
+        });
+
+        test('a setup that starts during the re-run stops it; once the setup ended the re-run runs again from an empty log', async () => {
+            const w = make();
+            const { job } = failBuild(w);
+            await until(() => w.children.length === 1, 'cbuild was spawned');
+            const logFile = logOf(w.children[0]);
+            fs.writeFileSync(logFile, PROGRESS);
+            w.settings.onKill = () => fs.appendFileSync(logFile, KILL_FALLOUT);
+            const setup = w.tasks.start(w.tasks.execution(setupTask()));
+            assert.deepStrictEqual(w.killed, [w.children[0]], 'the re-run made way for the setup');
+            await rounds();
+            assert.strictEqual(w.children.length, 1, 'not again while the setup runs');
+            w.tasks.finish(setup, 0);
+            await until(() => w.children.length === 2, 'the re-run ran again once the setup ended');
+            assert.ok(!fs.existsSync(logFile), 'the second re-run starts from an empty log');
+            w.children[1].finish(1, GCC_LOG);
+            const done = await diagnosed(w, job.id);
+            assert.strictEqual(done.diagnosis?.errorCount, 2);
+            assert.ok(!(done.diagnosis?.text ?? '').includes('op_add'), 'nothing of the stopped re-run');
+        });
+
+        test('while it waits for a setup, a build that starts supersedes the re-run and stop_build stops it: neither spawns', async () => {
+            const w = make();
+            const setup = w.tasks.start(w.tasks.execution(setupTask()));
+            const first = failBuild(w).job;
+            await rounds();
+            w.tasks.finish(w.tasks.start(w.tasks.execution(buildTask(w))), BUILD_STOPPED_EXIT_CODE);
+            assert.match((await diagnosed(w, first.id)).diagnosis?.text ?? '', /^No error lines: the diagnostic re-run of cbuild was stopped because another build started;/);
+
+            const second = failBuild(w).job;
+            await rounds();
+            w.tracker.stopFollowUps();
+            assert.match((await diagnosed(w, second.id)).diagnosis?.text ?? '', /^No error lines: cmsis_action stop_build stopped the diagnostic re-run of cbuild before it started\./);
+            assert.strictEqual(w.children.length, 0);
+            w.tasks.finish(setup, 0);
+        });
+
+        test('a setup that runs on for 10 min: the re-run gives up and says which task kept it from running', async () => {
+            const w = make();
+            w.tasks.start(w.tasks.execution(setupTask()));
+            const { job } = failBuild(w);
+            await rounds();
+            w.clock.advance(w.clock.now() + 10 * 60_000);
+            const done = await diagnosed(w, job.id);
+            assert.strictEqual(w.children.length, 0);
+            assert.strictEqual(done.diagnosis?.text, 'No error lines: CMSIS Solution\'s task \'cbuild setup Blinky.csolution.yml --target database --active MPS3 '
+                + '--packs --skip-convert\' was still running after 10 min, so cbuild was not re-run beside it.\n'
+                + 'cmsis_action build re-runs cbuild with --log itself when it can.');
+        });
+    });
+
+    test('a superseded re-run leaves the log as it is: no cut and no mark, also after its kill grace', async () => {
+        const w = make();
+        w.settings.closeOnKill = false;
+        const { job } = failBuild(w);
+        await until(() => w.children.length === 1, 'cbuild was spawned');
+        const logFile = logOf(w.children[0]);
+        fs.writeFileSync(logFile, PROGRESS);
+        w.settings.onKill = () => fs.appendFileSync(logFile, KILL_FALLOUT);
+        w.tasks.start(w.tasks.execution({ name: 'cbuild other.csolution.yml', source: 'cmsis-csolution.build', definition: { type: 'cmsis-csolution.build' } }));
+        assert.deepStrictEqual(w.killed, [w.children[0]], 'the build that started stopped the re-run');
+        w.clock.advance(w.clock.now() + 5_000);
+        const done = await diagnosed(w, job.id);
+        assert.match(done.diagnosis?.text ?? '', /^No error lines: the diagnostic re-run of cbuild was stopped because another build started;/);
+        assert.strictEqual(fs.readFileSync(logFile, 'utf8'), `${PROGRESS}${KILL_FALLOUT}`, 'a superseded re-run neither cuts nor marks the log');
+    });
+
+    test('a newer re-run starts only once the older one has let go of the log, and the log is its own', async () => {
+        const w = make();
+        w.settings.closeOnKill = false;
+        const first = failBuild(w).job;
+        await until(() => w.children.length === 1, 'the first re-run was spawned');
+        const logFile = logOf(w.children[0]);
+        fs.writeFileSync(logFile, PROGRESS);
+        const second = failBuild(w).job;
+        assert.deepStrictEqual(w.killed, [w.children[0]], 'the second build stopped the first re-run');
+        await rounds();
+        assert.strictEqual(w.children.length, 1, 'no second cbuild while the first one is in its kill grace');
+        fs.appendFileSync(logFile, KILL_FALLOUT);
+        w.clock.advance(w.clock.now() + 5_000);
+        await until(() => w.children.length === 2, 'the second re-run was spawned once the first one let go');
+        assert.ok(!fs.existsSync(logFile), 'the second re-run starts from an empty log');
+        w.children[1].finish(1, GCC_LOG);
+        const done = await diagnosed(w, second.id);
+        assert.strictEqual(done.diagnosis?.errorCount, 2);
+        assert.ok(!(done.diagnosis?.text ?? '').includes('op_add'), done.diagnosis?.text);
+        assert.strictEqual(fs.readFileSync(logFile, 'utf8'), GCC_LOG, 'neither cut nor marked by the first re-run');
+        assert.match((await diagnosed(w, first.id)).diagnosis?.text ?? '', /^No error lines: the diagnostic re-run of cbuild was stopped because another build started;/);
+    });
+
+    test('a re-run waiting for the log is superseded by a build that starts meanwhile, and never starts', async () => {
+        const w = make();
+        w.settings.closeOnKill = false;
+        failBuild(w);
+        await until(() => w.children.length === 1, 'the first re-run was spawned');
+        const second = failBuild(w).job;
+        await rounds();
+        // A third build starts and is stopped at once: nothing runs any more, but it came after the second build ended.
+        w.tasks.finish(w.tasks.start(w.tasks.execution(buildTask(w))), BUILD_STOPPED_EXIT_CODE);
+        w.clock.advance(w.clock.now() + 5_000);
+        const done = await diagnosed(w, second.id);
+        assert.strictEqual(w.children.length, 1, 'the waiting re-run never started');
+        assert.match(done.diagnosis?.text ?? '', /^No error lines: the diagnostic re-run of cbuild was stopped because another build started;/);
+    });
+
+    test('cmsis_action stop_build stops a running re-run: the lines it printed before count, and its log is cut and marked', async () => {
+        const w = make();
+        const { job } = failBuild(w);
+        await until(() => w.children.length === 1, 'cbuild was spawned');
+        const logFile = logOf(w.children[0]);
+        fs.writeFileSync(logFile, GCC_LOG);
+        w.settings.onKill = () => fs.appendFileSync(logFile, KILL_FALLOUT);
+        w.tracker.stopFollowUps();
+        assert.deepStrictEqual(w.killed, [w.children[0]]);
+        const done = await diagnosed(w, job.id);
+        assert.deepStrictEqual([done.state, done.diagnosis?.errorCount], ['failed', 2], 'the job stays as it settled');
+        assert.match(done.diagnosis?.text ?? '', /^2 errors \(from a diagnostic re-run of cbuild with --log, printed before cmsis_action stop_build stopped it; /);
+        assert.match(done.diagnosis?.note ?? '', /^the re-run was stopped by cmsis_action stop_build, so its lines are only those it printed before the stop; /);
+        assert.strictEqual(fs.readFileSync(logFile, 'utf8'), `${GCC_LOG}${GCC_LOG.endsWith('\n') ? '' : '\n'}${stopLine('by cmsis_action stop_build')}`);
+    });
+
+    test('cmsis_action stop_build also stops a re-run that waits for the log: it never starts', async () => {
+        const w = make();
+        w.settings.closeOnKill = false;
+        failBuild(w);
+        await until(() => w.children.length === 1, 'the first re-run was spawned');
+        const second = failBuild(w).job;
+        await rounds();
+        w.tracker.stopFollowUps();
+        w.clock.advance(w.clock.now() + 5_000);
+        const done = await diagnosed(w, second.id);
+        assert.strictEqual(w.children.length, 1);
+        assert.strictEqual(done.diagnosis?.text, 'No error lines: cmsis_action stop_build stopped the diagnostic re-run of cbuild before it started.\n'
+            + 'cmsis_action build re-runs cbuild with --log itself when it can.');
+    });
+
+    test('a re-run waiting for the log when the extension shuts down never starts', async () => {
+        const w = make();
+        w.settings.closeOnKill = false;
+        failBuild(w);
+        await until(() => w.children.length === 1, 'the first re-run was spawned');
+        const second = failBuild(w).job;
+        await rounds();
+        w.detach();
+        const done = await diagnosed(w, second.id);
+        assert.strictEqual(w.children.length, 1, 'no cbuild once the extension shuts down');
+        assert.match(done.diagnosis?.text ?? '', /^No error lines: the diagnostic re-run of cbuild could not start \(the extension shut down\)\./);
+    });
+
+    test('a re-run that runs longer than 2 min is not stopped: it goes on to its result', async () => {
+        const w = make();
+        const { job } = failBuild(w);
+        await until(() => w.children.length === 1, 'cbuild was spawned');
+        w.clock.advance(w.clock.now() + 25 * 60_000);
+        assert.deepStrictEqual(w.killed, []);
+        assert.strictEqual(w.tracker.job(job.id)?.diagnosis?.state, 'pending', 'the lines are still coming');
+        w.children[0].finish(1, GCC_LOG);
+        const done = await diagnosed(w, job.id);
+        assert.strictEqual(done.diagnosis?.errorCount, 2);
+        assert.match(done.diagnosis?.text ?? '', /^2 errors \(from a diagnostic re-run of cbuild with --log; warnings only from the files it recompiled: 1\):\n/);
+    });
+
+    test('at its 30 min limit the re-run is stopped: the error lines it had by then are shown, those the stop made it print are not', async () => {
         const w = make();
         const { job } = failBuild(w);
         await until(() => w.children.length === 1, 'cbuild was spawned');
         const child = w.children[0];
-        const logFile = child.args[child.args.indexOf('--log') + 1];
+        const logFile = logOf(child);
         fs.writeFileSync(logFile, GCC_LOG);
+        child.stdout.emit('data', Buffer.from(GCC_LOG));
+        w.settings.onKill = (killed) => {
+            fs.appendFileSync(logFile, KILL_FALLOUT);
+            killed.stdout.emit('data', Buffer.from(KILL_FALLOUT));
+        };
         w.clock.advance(w.clock.now() + DIAGNOSTIC_RERUN_CAP_MS - 1);
         assert.deepStrictEqual(w.killed, []);
         w.clock.advance(w.clock.now() + 1);
         assert.deepStrictEqual(w.killed, [child]);
         const done = await diagnosed(w, job.id);
-        assert.match(done.diagnosis?.text ?? '', /^2 errors \(from a diagnostic re-run of cbuild with --log; warnings only from the files it recompiled: 1; the re-run was stopped after 120 s\):/);
+        const diagnosis = done.diagnosis;
+        assert.strictEqual(diagnosis?.errorCount, 2, 'the two errors printed before the stop, not cbuild\'s error about the stop');
+        assert.match(diagnosis?.text ?? '', /^2 errors \(from a diagnostic re-run of cbuild with --log, printed before it was cut off at its 30 min limit; warnings only from the files it recompiled: 1\):\n {2}\S*main\.c:42:5 error: 'ledx' undeclared/);
+        assert.ok(!(diagnosis?.text ?? '').includes('op_add'), diagnosis?.text);
+        assert.match(diagnosis?.note ?? '', /^the re-run was cut off at its 30 min limit, so its lines are only those it printed before the stop; /);
+        assert.strictEqual(fs.readFileSync(logFile, 'utf8'), `${GCC_LOG}${GCC_LOG.endsWith('\n') ? '' : '\n'}${stopLine('at its 30 min limit')}`,
+            'the log keeps what it had at the stop and loses what the stop made ninja and cbuild print');
+    });
+
+    test('cut off before any error line: what the stop made ninja and cbuild print is no error, and the result says the re-run was cut off', async () => {
+        const w = make();
+        const { job } = failBuild(w);
+        await until(() => w.children.length === 1, 'cbuild was spawned');
+        const child = w.children[0];
+        const logFile = logOf(child);
+        fs.writeFileSync(logFile, PROGRESS);
+        child.stdout.emit('data', Buffer.from(PROGRESS));
+        w.settings.onKill = (killed) => {
+            fs.appendFileSync(logFile, KILL_FALLOUT);
+            killed.stdout.emit('data', Buffer.from(KILL_FALLOUT));
+        };
+        w.clock.advance(w.clock.now() + DIAGNOSTIC_RERUN_CAP_MS);
+        const done = await diagnosed(w, job.id);
+        const diagnosis = done.diagnosis;
+        assert.deepStrictEqual([diagnosis?.source, diagnosis?.errorCount, diagnosis?.errors.length], ['rerun', 0, 0]);
+        assert.strictEqual(diagnosis?.text, 'The diagnostic re-run of cbuild with --log was cut off: the CMSIS Developer Assistant stopped it at its 30 min limit, '
+            + 'before cbuild finished, and no compiler, linker or ninja error had appeared by then, so it shows no cause of the failure.\n'
+            + 'Full log: out/cmsis-developer-assistant/build-diagnostic.log (get_build_diagnostics reads it).');
+        const failure = resultError(done, w.clock.now());
+        assert.match(failure.message, /^❌ CMSIS 'build' FAILED on MPS3 — task '.*' exited with code 2 after 3 s \(job b-1\)\.\nThe diagnostic re-run of cbuild with --log was cut off: /);
+        assert.strictEqual(failure.hint, 'get_recent_problems lists what the Problems panel shows; otherwise ask the user for the errors in the cbuild terminal '
+            + '— do not run cbuild yourself. Fix them, then cmsis_action build again. This is a terminal result — do not wait for an output file.',
+        'no "fix the first error" without an error line');
+        assert.strictEqual(fs.readFileSync(logFile, 'utf8'), `${PROGRESS}${stopLine('at its 30 min limit')}`);
+        assert.match(idleStatus(w.tracker.recent(), w.tracker.liveExecutions(), w.clock.now()), /\nBuild job b-1 failed: The diagnostic re-run of cbuild with --log was cut off: /);
+    });
+
+    test('without a log, cbuild\'s output stands in as far as it came before the stop', async () => {
+        const w = make();
+        const { job } = failBuild(w);
+        await until(() => w.children.length === 1, 'cbuild was spawned');
+        const child = w.children[0];
+        child.stdout.emit('data', Buffer.from(`${PROGRESS}/w/Blinky/main.c:7:1: error: expected ';' before '}' token\n`));
+        w.settings.onKill = (killed) => killed.stderr.emit('data', Buffer.from(KILL_FALLOUT));
+        w.clock.advance(w.clock.now() + DIAGNOSTIC_RERUN_CAP_MS);
+        const done = await diagnosed(w, job.id);
+        assert.deepStrictEqual([done.diagnosis?.errorCount, done.diagnosis?.logFile], [1, undefined]);
+        assert.deepStrictEqual(done.diagnosis?.errors.map((error) => error.message), ['expected \';\' before \'}\' token']);
+        assert.ok(!(done.diagnosis?.text ?? '').includes('ninja FAILED'), done.diagnosis?.text);
+        assert.ok(!fs.existsSync(logOf(child)), 'no log is made up');
     });
 
     test('a child that does not close after the kill counts as ended 5 s later', async () => {
@@ -459,7 +786,7 @@ suite('build diagnosis (#15)', () => {
         assert.strictEqual(w.tracker.job(job.id)?.diagnosis?.state, 'pending');
         w.clock.advance(w.clock.now() + 5_000);
         const done = await diagnosed(w, job.id);
-        assert.match(done.diagnosis?.text ?? '', /^A diagnostic re-run of cbuild with --log was stopped after 120 s before it printed an error line\./);
+        assert.match(done.diagnosis?.text ?? '', /^The diagnostic re-run of cbuild with --log was cut off: the CMSIS Developer Assistant stopped it at its 30 min limit, /);
     });
 
     test('no re-run beside another build that is running', async () => {
@@ -615,6 +942,74 @@ suite('build diagnosis (#15)', () => {
             assert.match(done.diagnosis?.text ?? '', /It could not be checked: the diagnostic re-run of cbuild was stopped because another build started/);
         });
 
+        test('a check re-run cut off at its limit before any error line: not confirmed, never failed by what the stop printed', async () => {
+            const w = make();
+            builtLayout(w, { ageMs: 3_600_000 });
+            const { job } = passBuild(w);
+            await until(() => w.children.length === 1, 'cbuild was re-run');
+            const logFile = logOf(w.children[0]);
+            fs.writeFileSync(logFile, PROGRESS);
+            w.settings.onKill = () => fs.appendFileSync(logFile, KILL_FALLOUT);
+            w.clock.advance(w.clock.now() + DIAGNOSTIC_RERUN_CAP_MS);
+            const done = await diagnosed(w, job.id);
+            assert.deepStrictEqual([done.state, done.diagnosis?.check], ['ok', 'unverified'], 'the stop\'s FAILED step and cbuild error fail nothing');
+            const reply = jobResult(done, { tag: ' on MPS3', now: w.clock.now() });
+            assert.ok(typeof reply !== 'string');
+            assert.strictEqual(reply.status, 'ok');
+            assert.strictEqual(reply.text, '⚠️ CMSIS \'build\' on MPS3: task \'cbuild Blinky.csolution.yml --active MPS3 --packs\' exited 0 after 3 s (job b-1), '
+                + 'but that does not confirm the build. The image out/Blinky/MPS3/Debug/Blinky.axf was not rewritten: it is from 60 min before the build '
+                + 'started, and CMSIS Solution reports exit 0 for a failed build too, so this build may have failed. The check could not decide: the CMSIS '
+                + 'Developer Assistant stopped its re-run of cbuild at its 30 min limit, before cbuild finished, and no compiler, linker or ninja error had '
+                + 'appeared by then. Before you load this image, ask the user whether the build in the cbuild terminal succeeded — do not run cbuild yourself.');
+            assert.strictEqual(((reply.data as Record<string, unknown>).diagnosis as Record<string, unknown>).note,
+                'the check re-run of cbuild was cut off at its 30 min limit');
+            assert.match(idleStatus(w.tracker.recent(), w.tracker.liveExecutions(), w.clock.now()), /build on MPS3 ⚠️ exit 0, not confirmed /);
+        });
+
+        test('cmsis_action stop_build stops a check re-run: the build that exited 0 is not confirmed, never failed', async () => {
+            const w = make();
+            builtLayout(w, { ageMs: 3_600_000 });
+            const { job } = passBuild(w);
+            await until(() => w.children.length === 1, 'cbuild was re-run');
+            const logFile = logOf(w.children[0]);
+            fs.writeFileSync(logFile, PROGRESS);
+            w.settings.onKill = () => fs.appendFileSync(logFile, KILL_FALLOUT);
+            w.tracker.stopFollowUps();
+            const done = await diagnosed(w, job.id);
+            assert.deepStrictEqual([done.state, done.diagnosis?.check], ['ok', 'unverified']);
+            assert.ok(done.diagnosis?.text.endsWith('The check could not decide: cmsis_action stop_build stopped its re-run of cbuild, before cbuild '
+                + 'finished, and no compiler, linker or ninja error had appeared by then.'), done.diagnosis?.text);
+            assert.strictEqual(done.diagnosis?.note, 'the check re-run of cbuild was stopped by cmsis_action stop_build');
+        });
+
+        test('a check re-run killed from elsewhere, without an exit code, is not said to be stopped at the limit', async () => {
+            const w = make();
+            builtLayout(w, { ageMs: 3_600_000 });
+            const { job } = passBuild(w);
+            await until(() => w.children.length === 1, 'cbuild was re-run');
+            w.children[0].finish(null, PROGRESS);
+            const done = await diagnosed(w, job.id);
+            assert.deepStrictEqual([done.state, done.diagnosis?.check, w.killed.length], ['ok', 'unverified', 0]);
+            assert.ok(done.diagnosis?.text.endsWith('so this build may have failed. The check could not decide: its re-run of cbuild ended without '
+                + 'an exit code before it printed an error line.'), done.diagnosis?.text);
+        });
+
+        test('an error line printed before the limit still fails a build that exited 0, with that line and none of the stop\'s', async () => {
+            const w = make();
+            builtLayout(w, { ageMs: 3_600_000 });
+            const { job } = passBuild(w);
+            await until(() => w.children.length === 1, 'cbuild was re-run');
+            const logFile = logOf(w.children[0]);
+            fs.writeFileSync(logFile, `${PROGRESS}/w/Blinky/main.c:7:1: error: expected ';' before '}' token\n`);
+            w.settings.onKill = () => fs.appendFileSync(logFile, KILL_FALLOUT);
+            w.clock.advance(w.clock.now() + DIAGNOSTIC_RERUN_CAP_MS);
+            const done = await diagnosed(w, job.id);
+            assert.deepStrictEqual([done.state, done.diagnosis?.check, done.diagnosis?.errorCount], ['failed', 'failed', 1]);
+            assert.deepStrictEqual(done.diagnosis?.errors.map((error) => error.message), ['expected \';\' before \'}\' token']);
+            assert.match(done.diagnosis?.text ?? '', /^1 error \(from a diagnostic re-run of cbuild with --log, printed before it was cut off at its 30 min limit; /);
+            assert.ok(!(done.diagnosis?.text ?? '').includes('ninja FAILED'), done.diagnosis?.text);
+        });
+
         test('an image younger than 2 s but unchanged since the build started is not its: the re-run decides', async () => {
             // A tester's failed build that started under 2 s after a good one read ✅ from the age of that one's image.
             const w = make();
@@ -699,9 +1094,361 @@ suite('build diagnosis (#15)', () => {
             assert.strictEqual(none.diagnosis?.check, 'cleaned');
             assert.strictEqual(none.diagnosis?.text, 'No image of MPS3 was there to remove.');
             builtLayout(w);
+            // The solution named through a variable, and CMSIS Solution does not say which one is active either.
+            w.host.solutionFile = async () => undefined;
             const unknown = await diagnosed(w, runClean(w, () => undefined, { solution: '${command:cmsis-csolution.getSolutionFile}' }).id);
             assert.strictEqual(unknown.diagnosis?.check, 'cleaned');
             assert.strictEqual(unknown.diagnosis?.text, 'Which images were there before the clean is not known, so their removal was not checked.');
+        });
+
+        test('a clean whose task names no solution, as one started through CMSIS Solution\'s API: the active solution\'s images are read at its start', async () => {
+            const w = make();
+            const image = builtLayout(w);
+            const job = w.tracker.begin('clean', 'MPS3');
+            w.tracker.issued(job.id);
+            const execution = w.tasks.start(w.tasks.execution({
+                name: 'cbuild --clean --schema', source: 'cmsis-csolution.build',
+                definition: { type: 'cmsis-csolution.build', clean: true, rebuild: false, downloadPacks: false, updateRte: false },
+            }));
+            // CMSIS Solution names the solution and the target set before cbuild gets to the images.
+            await rounds(5);
+            fs.rmSync(image);
+            w.clock.advance(w.clock.now() + 1_000);
+            w.tasks.finish(execution, 0);
+            const done = await diagnosed(w, job.id);
+            assert.deepStrictEqual([done.diagnosis?.check, done.diagnosis?.text], ['cleaned', 'Removed: out/Blinky/MPS3/Debug/Blinky.axf.']);
+        });
+    });
+
+    suite('a build whose result CMSIS Solution captured needs no check and no re-run (#140)', () => {
+        const CAPTURED = path.resolve(__dirname, '..', '..', '..', 'src', 'test', 'fixtures', 'buildresult');
+        const output = (name: string): string => fs.readFileSync(path.join(CAPTURED, `${name}.txt`), 'utf8');
+        /** What `build()` of API version 3 starts: a task whose definition names neither the solution nor the target. */
+        const API_TASK: FixtureTask = {
+            name: 'cbuild --active "" --schema', source: 'cmsis-csolution.build',
+            definition: { type: 'cmsis-csolution.build', clean: false, rebuild: false, downloadPacks: false, updateRte: false },
+        };
+        interface Capture {
+            asked: FakeExecution[];
+            /** Settle the result of the n-th build task that started. */
+            settle(index: number, result: unknown): void;
+            refuse(index: number, error: Error): void;
+        }
+        /** A host with `getBuildResult`: each started build task is asked for, and the test settles its result. */
+        const capturing = (w: World): Capture => {
+            const pending: { resolve(value: unknown): void; reject(error: Error): void }[] = [];
+            const asked: FakeExecution[] = [];
+            w.host.buildResult = (execution) => {
+                asked.push(execution as FakeExecution);
+                return new Promise<unknown>((resolve, reject) => pending.push({ resolve, reject }));
+            };
+            return { asked, settle: (index, result) => pending[index].resolve(result), refuse: (index, error) => pending[index].reject(error) };
+        };
+        /** A build job whose task starts, ends with `exitCode` 3 s later, and whose captured result is `result`. */
+        const captured = (w: World, capture: Capture, exitCode: number | undefined, result: unknown, task: FixtureTask = buildTask(w), action: JobAction = 'build'): Job => {
+            const job = w.tracker.begin(action, 'MPS3');
+            w.tracker.issued(job.id);
+            const execution = w.tasks.start(w.tasks.execution(task));
+            w.clock.advance(w.clock.now() + 3_000);
+            capture.settle(capture.asked.indexOf(execution), result);
+            w.tasks.finish(execution, exitCode);
+            return job;
+        };
+        const logOfTarget = (w: World, target: string): string => path.join(w.dir, 'out', 'cmsis-developer-assistant', `build-${target}.log`);
+
+        test('exit 0 is the success: the warnings of the output are in the result, the output is the log, nothing is re-run', async () => {
+            const w = make();
+            const capture = capturing(w);
+            // An image older than the build would send the old check into a re-run.
+            builtLayout(w, { ageMs: 3_600_000 });
+            const job = captured(w, capture, 0, { exitCode: 0, output: output('rebuild-ok') });
+            assert.deepStrictEqual(w.tracker.job(job.id)?.diagnosis, { state: 'pending', source: 'build', errors: [], warnings: [], errorCount: 0, warningCount: 0, text: '' });
+            const done = await diagnosed(w, job.id);
+            assert.strictEqual(capture.asked.length, 1, 'asked once, when the task started');
+            assert.strictEqual(done.state, 'ok');
+            assert.deepStrictEqual([done.diagnosis?.check, done.diagnosis?.source, done.diagnosis?.errorCount, done.diagnosis?.warningCount], ['succeeded', 'build', 0, 5]);
+            assert.strictEqual(w.children.length, 0, 'no diagnostic re-run of cbuild');
+            const logFile = logOfTarget(w, 'MPS3');
+            assert.strictEqual(done.diagnosis?.logFile, logFile);
+            const log = fs.readFileSync(logFile, 'utf8');
+            assert.ok(log.startsWith('[cmsis-developer-assistant] Output of \'cbuild Blinky.csolution.yml --active MPS3 --packs\' as CMSIS Solution captured it; cbuild exit code 0.\n'), log);
+            assert.ok(!/[\x1b\r]/.test(log) && log.includes('\nWarning: A1950W: The legacy armasm assembler is deprecated.'), 'the output without its control sequences');
+            const reply = jobResult(done, { tag: ' on MPS3', now: w.clock.now() });
+            assert.ok(typeof reply !== 'string' && reply.status === 'ok');
+            assert.strictEqual(reply.text, [
+                '✅ CMSIS \'build\' succeeded on MPS3 (task \'cbuild Blinky.csolution.yml --active MPS3 --packs\' exited 0 after 3 s, cbuild\'s own exit code, job b-1). '
+                    + 'The firmware is built — use cmsis_action load or load_and_debug to flash it.',
+                '5 warnings in its output:',
+                '  warning csolution: file \'/work/Blinky/RTE/Device/nRF52833_xxAA/arm_startup_nrf52833.s.base\' not found; base version unknown',
+                '  warning: argument unused during compilation: \'-MD\' [-Wunused-command-line-argument]',
+                '  warning: argument unused during compilation: \'-MT …\' [-Wunused-command-line-argument]',
+                '  warning: argument unused during compilation: \'-MF …\' [-Wunused-command-line-argument]',
+                '  warning A1950W: The legacy armasm assembler is deprecated. Consider using the armclang integrated assembler instead.',
+                'Full output: out/cmsis-developer-assistant/build-MPS3.log (get_build_diagnostics reads it).',
+            ].join('\n'));
+            const data = reply.data?.diagnosis as Record<string, unknown>;
+            assert.deepStrictEqual([data.state, data.check, data.source, data.warningCount, data.logFile], ['done', 'succeeded', 'build', 5, logFile]);
+            const idle = idleStatus(w.tracker.recent(), w.tracker.liveExecutions(), w.clock.now());
+            assert.match(idle, /Last results: build on MPS3 ✅ [\d.]+ s ago \(job b-1, /);
+            assert.ok(idle.includes('\nBuild job b-1 succeeded: 5 warnings in its output:\n'), idle);
+        });
+
+        test('a build without a warning says only whose exit code it is', async () => {
+            const w = make();
+            const capture = capturing(w);
+            const job = captured(w, capture, 0, { exitCode: 0, output: '(1/1) Building context: "Blinky.Debug+MPS3"\r\nninja: no work to do.\r\r\n' });
+            const done = await diagnosed(w, job.id);
+            const reply = jobResult(done, { tag: ' on MPS3', now: w.clock.now() });
+            assert.ok(typeof reply !== 'string');
+            assert.match(reply.text, /^✅ CMSIS 'build' succeeded on MPS3 \(task '.*' exited 0 after 3 s, cbuild's own exit code, job b-1\)\. The firmware is built — use cmsis_action load or load_and_debug to flash it\.$/);
+            assert.ok(!idleStatus(w.tracker.recent(), w.tracker.liveExecutions(), w.clock.now()).includes('succeeded:'));
+        });
+
+        test('the CMake recommendation of a successful build reaches the result, with the code tool-version', async () => {
+            const w = make();
+            const capture = capturing(w);
+            const line = 'CMake 4.2.1 or newer is recommended for CMSIS-Toolbox. You are using CMake 3.31.12.';
+            const job = captured(w, capture, 0, { exitCode: 0, output: `${line}\r\n${output('build-noop')}` });
+            const done = await diagnosed(w, job.id);
+            assert.deepStrictEqual(done.diagnosis?.warnings[0], { severity: 'warning', code: 'tool-version', message: line });
+            const reply = jobResult(done, { tag: ' on MPS3', now: w.clock.now() });
+            assert.ok(typeof reply !== 'string' && reply.text.includes(`\n2 warnings in its output:\n  warning tool-version: ${line}\n`), JSON.stringify(reply));
+        });
+
+        test('another exit code is the failure: the error lines come from the build\'s own output', async () => {
+            const w = make();
+            const capture = capturing(w);
+            const job = captured(w, capture, 1, { exitCode: 1, output: output('build-error') });
+            const done = await diagnosed(w, job.id);
+            assert.strictEqual(done.state, 'failed');
+            assert.deepStrictEqual([done.diagnosis?.source, done.diagnosis?.check, done.diagnosis?.errorCount, done.diagnosis?.warningCount], ['build', undefined, 3, 1]);
+            assert.strictEqual(w.children.length, 0, 'no diagnostic re-run of cbuild');
+            const failure = resultError(done, w.clock.now());
+            assert.match(failure.message, /^❌ CMSIS 'build' FAILED on MPS3 — task '.*' exited with code 1 after 3 s \(job b-1\)\.\n3 errors in the build's own output \(cbuild exit 1\), 1 warning:\n {2}…\/work\/Blinky\/Blinky\.c:43:19 error: expected parameter declarator\n/);
+            assert.ok(failure.message.endsWith('\nFull log: out/cmsis-developer-assistant/build-MPS3.log (get_build_diagnostics reads it).'), failure.message);
+            assert.strictEqual(failure.hint, 'Fix the first error, then cmsis_action build again. This is a terminal result — do not wait for an output file.');
+            assert.ok(fs.readFileSync(logOfTarget(w, 'MPS3'), 'utf8').includes('cbuild exit code 1.\n'));
+        });
+
+        test('a linker error is read from the output as well', async () => {
+            const w = make();
+            const capture = capturing(w);
+            const done = await diagnosed(w, captured(w, capture, 1, { exitCode: 1, output: output('build-link-error') }).id);
+            assert.deepStrictEqual(done.diagnosis?.errors, [{ severity: 'error', code: 'L6218E', message: 'Undefined symbol probe_missing (referred from Blinky.o).' }]);
+        });
+
+        test('a task that closed with 0 although cbuild did not is a failed build', async () => {
+            const w = make();
+            const capture = capturing(w);
+            const done = await diagnosed(w, captured(w, capture, 0, { exitCode: 1, output: output('build-error') }).id);
+            assert.deepStrictEqual([done.state, done.diagnosis?.check], ['failed', 'failed']);
+        });
+
+        test('no exit code is never a success: the build was skipped or stopped, and nothing is re-run', async () => {
+            const w = make();
+            const capture = capturing(w);
+            builtLayout(w, { ageMs: 3_600_000 });
+            const done = await diagnosed(w, captured(w, capture, 0, { output: '' }).id);
+            assert.deepStrictEqual([done.state, done.diagnosis?.check], ['ok', 'unverified']);
+            assert.strictEqual(w.children.length, 0);
+            assert.ok(!fs.existsSync(logOfTarget(w, 'MPS3')), 'no log of a build that has no result');
+            const reply = jobResult(done, { tag: ' on MPS3', now: w.clock.now() });
+            assert.ok(typeof reply !== 'string');
+            assert.match(reply.text, /^⚠️ CMSIS 'build' on MPS3: task '.*' exited 0 after 3 s \(job b-1\), but that does not confirm the build\. CMSIS Solution recorded no exit code of cbuild for it: the build was skipped as a duplicate of one already queued, or stopped\. Before you load this image, ask the user/);
+        });
+
+        test('a build stopped with Stop Build is cancelled as before: no diagnosis, and its result is let go', async () => {
+            const w = make();
+            const capture = capturing(w);
+            const job = captured(w, capture, BUILD_STOPPED_EXIT_CODE, { output: output('rebuild-stopped-command') });
+            await rounds();
+            assert.deepStrictEqual([w.tracker.job(job.id)?.state, w.tracker.job(job.id)?.diagnosis], ['cancelled', undefined]);
+            assert.ok(!fs.existsSync(logOfTarget(w, 'MPS3')));
+        });
+
+        test('the solution and the target set are those of the task\'s start, also for a task that names neither', async () => {
+            const w = make();
+            const capture = capturing(w);
+            let active = 'MPS3@debug';
+            w.host.activeTarget = async () => active;
+            const job = w.tracker.begin('build', 'MPS3@debug');
+            w.tracker.issued(job.id);
+            const execution = w.tasks.start(w.tasks.execution(API_TASK));
+            await rounds(5);
+            active = 'Other';
+            w.clock.advance(w.clock.now() + 3_000);
+            capture.settle(0, { exitCode: 0, output: output('build-warning') });
+            w.tasks.finish(execution, 0);
+            const done = await diagnosed(w, job.id);
+            assert.strictEqual(done.diagnosis?.logFile, logOfTarget(w, 'MPS3@debug'));
+            assert.ok(fs.readFileSync(logOfTarget(w, 'MPS3@debug'), 'utf8').startsWith('[cmsis-developer-assistant] Output of \'cbuild --active "" --schema\' as CMSIS Solution captured it;'));
+            assert.ok(!fs.existsSync(logOfTarget(w, 'Other')));
+        });
+
+        test('a switch of the active target while the solution is still asked for does not rename the log', async () => {
+            const w = make();
+            const capture = capturing(w);
+            let active = 'MPS3@debug';
+            w.host.activeTarget = async () => active;
+            const answers: Array<(file: string | undefined) => void> = [];
+            w.host.solutionFile = () => new Promise<string | undefined>((resolve) => answers.push(resolve));
+            const job = w.tracker.begin('build', 'MPS3@debug');
+            w.tracker.issued(job.id);
+            const execution = w.tasks.start(w.tasks.execution(API_TASK));
+            // The user picks another target set before CMSIS Solution has named the solution.
+            active = 'Other';
+            await rounds(5);
+            w.host.solutionFile = async () => w.solution;
+            answers.forEach((answer) => answer(w.solution));
+            w.clock.advance(w.clock.now() + 3_000);
+            capture.settle(0, { exitCode: 0, output: output('build-warning') });
+            w.tasks.finish(execution, 0);
+            const done = await diagnosed(w, job.id);
+            assert.strictEqual(done.diagnosis?.logFile, logOfTarget(w, 'MPS3@debug'));
+            assert.ok(!fs.existsSync(logOfTarget(w, 'Other')));
+        });
+
+        test('a build whose place is known late leaves the log of a build started after it alone', async () => {
+            const w = make();
+            const capture = capturing(w);
+            const answers: Array<(file: string | undefined) => void> = [];
+            w.host.solutionFile = () => new Promise<string | undefined>((resolve) => answers.push(resolve));
+            const older = captured(w, capture, 0, { exitCode: 0, output: output('build-warning') }, API_TASK);
+            await rounds(5);
+            assert.strictEqual(w.tracker.job(older.id)?.diagnosis?.state, 'pending', 'it waits for its place');
+            w.host.solutionFile = async () => w.solution;
+            const newer = await diagnosed(w, captured(w, capture, 0, { exitCode: 0, output: output('build-noop') }, API_TASK).id);
+            const logFile = logOfTarget(w, 'MPS3');
+            assert.strictEqual(newer.diagnosis?.logFile, logFile);
+            const log = fs.readFileSync(logFile, 'utf8');
+            answers.forEach((answer) => answer(w.solution));
+            const late = await diagnosed(w, older.id);
+            assert.strictEqual(late.diagnosis?.check, 'succeeded');
+            assert.ok((late.diagnosis?.warningCount ?? 0) > 0, 'its lines still come from its output');
+            assert.strictEqual(late.diagnosis?.logFile, undefined, 'it names no log: the file holds the newer build');
+            assert.strictEqual(fs.readFileSync(logFile, 'utf8'), log);
+        });
+
+        test('a result no job took is let go a minute after it settled, without another build starting; one its job takes leaves no timer', async () => {
+            const w = make();
+            const capture = capturing(w);
+            const job = w.tracker.begin('build', 'MPS3');
+            w.tracker.issued(job.id);
+            const own = w.tasks.start(w.tasks.execution(API_TASK));
+            // A second build with another label beside the job's own: it decides no job, so nobody takes its result.
+            const beside = w.tasks.start(w.tasks.execution(buildTask(w)));
+            w.clock.advance(w.clock.now() + 3_000);
+            capture.settle(capture.asked.indexOf(own), { exitCode: 0, output: output('build-noop') });
+            capture.settle(capture.asked.indexOf(beside), { exitCode: 0, output: output('build-warning') });
+            w.tasks.finish(beside, 0);
+            w.tasks.finish(own, 0);
+            await diagnosed(w, job.id);
+            await rounds(5);
+            assert.strictEqual(w.clock.pendingTimers(), 1, 'the timer of the result nobody took');
+            w.clock.advance(w.clock.now() + 59_000);
+            assert.strictEqual(w.clock.pendingTimers(), 1);
+            w.clock.advance(w.clock.now() + 1_000);
+            assert.strictEqual(w.clock.pendingTimers(), 0, 'let go, and no build started for it');
+            // A result still held when the diagnosis is detached is let go with its timer.
+            const again = w.tasks.start(w.tasks.execution(buildTask(w)));
+            await rounds(5);
+            const others = w.clock.pendingTimers();
+            capture.settle(capture.asked.indexOf(again), { exitCode: 0, output: output('build-noop') });
+            await rounds(5);
+            assert.strictEqual(w.clock.pendingTimers(), others + 1);
+            w.detach();
+            assert.strictEqual(w.clock.pendingTimers(), others);
+        });
+
+        test('a clean that exited 0 is cleaned, and leaves the log of the build before it', async () => {
+            const w = make();
+            const capture = capturing(w);
+            await diagnosed(w, captured(w, capture, 0, { exitCode: 0, output: output('build-noop') }).id);
+            const before = fs.readFileSync(logOfTarget(w, 'MPS3'), 'utf8');
+            const image = builtLayout(w);
+            const cleanTask: FixtureTask = { name: 'cbuild Blinky.csolution.yml --clean', source: 'cmsis-csolution.build', definition: { ...buildTask(w).definition, clean: true } };
+            const job = w.tracker.begin('clean', 'MPS3');
+            w.tracker.issued(job.id);
+            const execution = w.tasks.start(w.tasks.execution(cleanTask));
+            fs.rmSync(image);
+            w.clock.advance(w.clock.now() + 1_000);
+            capture.settle(1, { exitCode: 0, output: output('clean') });
+            w.tasks.finish(execution, 0);
+            const done = await diagnosed(w, job.id);
+            assert.deepStrictEqual([done.state, done.diagnosis?.check, done.diagnosis?.text], ['ok', 'cleaned', 'Removed: out/Blinky/MPS3/Debug/Blinky.axf.']);
+            assert.strictEqual(fs.readFileSync(logOfTarget(w, 'MPS3'), 'utf8'), before);
+        });
+
+        test('an image a clean left is named, not doubted: the exit code is cbuild\'s own', async () => {
+            const w = make();
+            const capture = capturing(w);
+            builtLayout(w);
+            const cleanTask: FixtureTask = { name: 'cbuild Blinky.csolution.yml --clean', source: 'cmsis-csolution.build', definition: { ...buildTask(w).definition, clean: true } };
+            const done = await diagnosed(w, captured(w, capture, 0, { exitCode: 0, output: output('clean') }, cleanTask, 'clean').id);
+            assert.deepStrictEqual([done.diagnosis?.check, done.diagnosis?.text], ['cleaned', 'cbuild exited 0, and out/Blinky/MPS3/Debug/Blinky.axf is still there.']);
+        });
+
+        test('a result CMSIS Solution refuses leaves the build to the old check', async () => {
+            const w = make();
+            const capture = capturing(w);
+            const job = w.tracker.begin('build', 'MPS3');
+            w.tracker.issued(job.id);
+            const execution = w.tasks.start(w.tasks.execution(buildTask(w)));
+            capture.refuse(0, new Error('No captured build result is available for this task execution'));
+            w.clock.advance(w.clock.now() + 3_000);
+            w.tasks.finish(execution, 2);
+            await until(() => w.children.length === 1, 'cbuild was re-run');
+            w.children[0].finish(1, GCC_LOG);
+            assert.strictEqual((await diagnosed(w, job.id)).diagnosis?.source, 'rerun');
+        });
+
+        test('a result of another shape leaves the build to the old check', async () => {
+            const w = make();
+            const capture = capturing(w);
+            const image = builtLayout(w, { ageMs: 3_600_000 });
+            const job = w.tracker.begin('build', 'MPS3');
+            w.tracker.issued(job.id);
+            const execution = w.tasks.start(w.tasks.execution(buildTask(w)));
+            fs.writeFileSync(image, 'ELF, linked again');
+            w.clock.advance(w.clock.now() + 3_000);
+            capture.settle(0, { status: 'success', logFile: '/tmp/build.log' });
+            w.tasks.finish(execution, 0);
+            assert.strictEqual((await diagnosed(w, job.id)).diagnosis?.check, 'rebuilt');
+        });
+
+        test(`a result that has not settled ${10} s after the task ended leaves the build to the old check`, async () => {
+            const w = make();
+            capturing(w);
+            const image = builtLayout(w, { ageMs: 3_600_000 });
+            const { job } = passBuild(w, {}, 'build', () => fs.writeFileSync(image, 'ELF, linked again'));
+            await rounds();
+            assert.strictEqual(w.tracker.job(job.id)?.diagnosis?.state, 'pending');
+            const early = jobResult(w.tracker.job(job.id) as Job, { tag: ' on MPS3', now: w.clock.now() });
+            assert.ok(typeof early !== 'string' && early.status === 'running');
+            assert.match(early.text, /exited 0 after 3 s \(job b-1\); the output CMSIS Solution captured for it is still being read\. Call cmsis_action \{action:'status'\} for the result — do not start another build\./);
+            w.clock.advance(w.clock.now() + 10_000);
+            assert.strictEqual((await diagnosed(w, job.id)).diagnosis?.check, 'rebuilt');
+        });
+
+        test('a host without getBuildResult is never asked, and builds are checked as before', async () => {
+            const w = make();
+            const image = builtLayout(w, { ageMs: 3_600_000 });
+            const { job } = passBuild(w, {}, 'build', () => fs.writeFileSync(image, 'ELF, linked again'));
+            assert.deepStrictEqual(w.tracker.job(job.id)?.diagnosis?.source, 'none', 'the pending check of before');
+            assert.strictEqual((await diagnosed(w, job.id)).diagnosis?.check, 'rebuilt');
+        });
+
+        test('a build the user started in the CMSIS view gets its result the same way', async () => {
+            const w = make();
+            const capture = capturing(w);
+            const execution = w.tasks.start(w.tasks.execution(buildTask(w)));
+            w.clock.advance(w.clock.now() + 3_000);
+            capture.settle(0, { exitCode: 0, output: output('build-warning') });
+            w.tasks.finish(execution, 0);
+            await until(() => w.tracker.recent().some((job) => job.diagnosis?.state === 'done'), 'the adopted job is diagnosed');
+            const adopted = w.tracker.recent()[0];
+            assert.deepStrictEqual([adopted.origin, adopted.diagnosis?.check, adopted.diagnosis?.warningCount], ['adopted', 'succeeded', 2]);
+            assert.ok(fs.existsSync(logOfTarget(w, 'MPS3')));
         });
     });
 
@@ -757,7 +1504,7 @@ suite('build diagnosis (#15)', () => {
                 failure = caught;
             }
             assert.ok(failure instanceof ToolError);
-            assert.ok(failure.message.endsWith('\nError lines: still being collected (a diagnostic re-run of cbuild with --log, at most 120 s).'), failure.message);
+            assert.ok(failure.message.endsWith('\nError lines: still being collected (a diagnostic re-run of cbuild with --log, at most 30 min).'), failure.message);
             assert.strictEqual(failure.hint, 'Call cmsis_action {action:\'status\'} for the error lines — do not start another build to see them. '
                 + 'This is a terminal result — do not wait for an output file.');
             assert.match(idleStatus(w.tracker.recent(), w.tracker.liveExecutions(), w.clock.now()),

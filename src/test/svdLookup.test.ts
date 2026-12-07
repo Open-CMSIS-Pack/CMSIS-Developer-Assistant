@@ -23,7 +23,7 @@ import {
 } from '../core/svdLookup';
 
 /**
- * The session-less half of lookup_peripheral / lookup_register: address
+ * The session-less half of lookup_peripheral: address
  * resolution, name suggestions and the capped renderings. Runs against the
  * hand-written fixture SVD.
  */
@@ -123,6 +123,6 @@ suite('SVD lookup', () => {
     test('an address hit renders the register and the next call', () => {
         const out = renderAddressHit(0x40023840, lookupAddress(device, 0x40023840), device.name);
         assert.match(out, /^0x40023840 = RCC\.APB1ENR — offset 0x040 in RCC @ 0x40023800: APB1 peripheral clock enable register/);
-        assert.match(out, /lookup_register \{ peripheral: 'RCC', register: 'APB1ENR' \}/);
+        assert.match(out, /lookup_peripheral \{ name: 'RCC', register: 'APB1ENR' \}/);
     });
 });

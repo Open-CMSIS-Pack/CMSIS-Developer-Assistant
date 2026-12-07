@@ -18,7 +18,7 @@
  * The VS Code side of the documentation and build-artefact tools: settings
  * under `cmsis-developer-assistant.packDocs.*` / `.buildInfo.*`, the host
  * objects the pure cores see (`PackDocsHost`, `BuildInfoHost`), and the two
- * handlers every window owns, with the experimental knowledge handler
+ * handlers every window owns, with the knowledge handler
  * (`knowledge.*`) beside them. Nothing under `core/packDocs` or
  * `core/buildInfo` imports `vscode`; this file is where that ends.
  */
@@ -28,20 +28,27 @@ import * as os from 'os';
 import * as path from 'path';
 import { BuildInfoHost, BuildInfoSettings, defaultBuildInfoSettings } from './core/buildInfo/host';
 import { PackDocsHost, PackDocsSettings, defaultSettings } from './core/packDocs/host';
-import { defaultPackRoot, resolveUserDocsDir } from './core/packDocs';
+import { countLegacyUserDocs, defaultPackRoot, legacyUserDocsNotice, resolveUserDocsDir } from './core/packDocs';
 import { effectivePackRoot } from './core/packDocs/host';
 import { ActiveContextHint, formatPackId } from './core/packDocs/cbuildRun';
 import { namedPackFolders } from './core/packDocs/targetDocs';
 import { solutionNameOf, targetTypeOf } from './core/solutionAnswers';
+import { SOLUTION_EXTENSION_ID } from './core/bootstrapState';
+import { peekSolutionApi } from './core/solutionApi';
+import { solutionDocumentService } from './core/packDocs/documentApi';
+import { documentEngine } from './core/packDocs/documentEngine';
+import type { DocumentService } from './docService/contract';
+import { EmulatedDocumentService } from './docService/emulator';
 import { withTimeout } from './utils/timeout';
 import { toolchainPackRoot } from './utils/toolchainPackRoot';
-import { activeCbuildRunFile, activePackFolders } from './utils/solutionQueries';
+import { activeCbuildRunFile, activeHardwareNames, activePackFolders, solutionGetter } from './utils/solutionQueries';
 import { PackDocsHandler } from './packDocsHandler';
 import { BuildInfoHandler } from './buildInfoHandler';
 import { projectFacts } from './core/knowledge/projectFacts';
 import { setKnownMessageLookup } from './core/knowledge/knownMessageLookup';
 import { KnowledgeHandler, KnowledgeHost } from './knowledgeHandler';
 import { PackDocsHandlers } from './packDocsDispatch';
+import { createSourceBrowseHandler, readSourceBrowsingGate } from './sourceBrowseHost';
 import { SERVER_VERSION } from './debuggingExecutor';
 import { logger } from './utils/logger';
 
@@ -80,6 +87,37 @@ export function readKnowledgeIndexPath(bundledIndex: string): string | undefined
 }
 
 /** Re-read on every call through `host.settings()`, so edits apply live. */
+/** globalState: the user was told that the retired user documents folder is no longer read. */
+const LEGACY_USER_DOCS_TOLD_KEY = 'cmsis-developer-assistant.packDocs.legacyUserDocsTold';
+/** The button of that notice that shows the folder in the system's file manager. */
+const SHOW_FOLDER = 'Show Folder';
+
+/**
+ * Tell the user once per machine that the retired user documents folder is no longer used, when it still holds
+ * PDFs (decision of 2026-11-17): nothing reads or moves it, so what the user still needs has to be added to a
+ * target again. Never rejects.
+ */
+export async function tellAboutLegacyUserDocs(context: vscode.ExtensionContext): Promise<void> {
+    try {
+        if (context.globalState.get<boolean>(LEGACY_USER_DOCS_TOLD_KEY) === true) {
+            return;
+        }
+        const root = resolveUserDocsDir(readPackDocsSettings().userDocsDir);
+        const notice = legacyUserDocsNotice(root, countLegacyUserDocs(root));
+        if (notice === undefined) {
+            return;
+        }
+        await context.globalState.update(LEGACY_USER_DOCS_TOLD_KEY, true);
+        logger.info(notice);
+        const picked = await vscode.window.showInformationMessage(`CMSIS Developer Assistant: ${notice}`, SHOW_FOLDER);
+        if (picked === SHOW_FOLDER) {
+            await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(root));
+        }
+    } catch (caught) {
+        logger.debug('The notice on the retired user documents folder could not be shown', caught);
+    }
+}
+
 export function readPackDocsSettings(): PackDocsSettings {
     const c = vscode.workspace.getConfiguration(`${CONFIG}.packDocs`);
     return {
@@ -89,6 +127,8 @@ export function readPackDocsSettings(): PackDocsSettings {
         includeUnlisted: c.get<boolean>('includeUnlisted', defaultSettings.includeUnlisted),
         workspaceDocDirs: c.get<string[]>('workspaceDocDirs', defaultSettings.workspaceDocDirs),
         userDocsDir: c.get<string>('userDocsDir', defaultSettings.userDocsDir),
+        inventoryRequests: c.get<boolean>('inventoryRequests', false),
+        documentService: c.get<string>('documentService', 'auto') === 'emulated' ? 'emulated' : 'auto',
     };
 }
 
@@ -120,14 +160,14 @@ async function findFiles(glob: string, max: number): Promise<string[]> {
 /**
  * What the CMSIS Solution panel has active — csolution name and target-type —
  * so a workspace with several solutions resolves without `target`. Asks the
- * CMSIS Solution extension (`getSolutionFile`, `getActiveTargetSet`); absent
+ * CMSIS Solution extension (`getSolutionFile`, `getActiveTarget`); absent
  * extension, no solution or a slow answer all yield undefined, never throw.
  */
 async function activeContext(): Promise<ActiveContextHint | undefined> {
     try {
         const [file, set] = await Promise.all([
-            withTimeout('cmsis getSolutionFile', 3_000, Promise.resolve(vscode.commands.executeCommand('cmsis-csolution.getSolutionFile'))),
-            withTimeout('cmsis getActiveTargetSet', 3_000, Promise.resolve(vscode.commands.executeCommand('cmsis-csolution.getActiveTargetSet'))),
+            withTimeout('cmsis getSolutionFile', 3_000, Promise.resolve(solutionGetter('getSolutionFile'))),
+            withTimeout('cmsis getActiveTarget', 3_000, Promise.resolve(solutionGetter('getActiveTarget'))),
         ]);
         const solution = solutionNameOf(file);
         const targetType = targetTypeOf(set);
@@ -153,10 +193,14 @@ export function makePackDocsHost(context: vscode.ExtensionContext): PackDocsHost
     return {
         get packRoot() { return packRoot; },
         packRootFromToolchain,
-        // Page text, metadata and indexes live in this extension's global
-        // storage; a user coming from the standalone CMSIS Pack Docs
-        // extension re-extracts once.
+        // Page text, metadata and indexes live in CMSIS Solution's document
+        // folder, beside each copy or in the folder it names for a document
+        // (PageStore). This extension's global storage holds what an earlier
+        // release left, until its first use, and what cannot be written there.
         storageDir: path.join(context.globalStorageUri.fsPath, 'packdocs'),
+        indexDir: path.join(os.homedir(), '.cmsis', 'docs'),
+        inventoryFile: path.join(os.homedir(), '.cmsis', 'docs.yml'),
+        documentService: () => documentServiceOf(context),
         assetsDir: path.join(context.extensionPath, 'assets'),
         settings: () => readPackDocsSettings(),
         log: logger,
@@ -168,7 +212,53 @@ export function makePackDocsHost(context: vscode.ExtensionContext): PackDocsHost
         activeContext,
         activeCbuildRunFile: () => activeCbuildRunFile(),
         activePackFolders: () => activePackFolders(),
+        solutionHardware: () => activeHardwareNames(),
     };
+}
+
+/** Where the user sees and resolves the documents of each service. */
+export const SOLUTION_DOCUMENTS_VIEW = 'the CMSIS view';
+export const EMULATED_DOCUMENTS_VIEW = 'the Target Documents view';
+
+let emulated: EmulatedDocumentService | undefined;
+
+/**
+ * This window's emulated document service, created on first use. Its root is
+ * `~/.cmsis/`, the folder of CMSIS Solution's document manager: one
+ * inventory (`docs.yml`) and one folder of copies (`docs/`) for the user,
+ * the CMSIS view and the agent, with or without CMSIS Solution installed.
+ */
+export function emulatedDocumentService(context: vscode.ExtensionContext): EmulatedDocumentService {
+    if (emulated === undefined) {
+        const service = new EmulatedDocumentService({
+            root: path.join(os.homedir(), '.cmsis'),
+            watch: true,
+            engine: documentEngine({
+                fetchFn: (url, init) => fetch(url, init),
+                userAgent: `cmsis-developer-assistant/${SERVER_VERSION}`,
+                log: logger,
+                timeoutMs: 600_000,
+                maxBytes: readPackDocsSettings().maxPdfMb * 1024 * 1024,
+            }),
+        });
+        emulated = service;
+        context.subscriptions.push({ dispose: () => service.dispose() });
+    }
+    return emulated;
+}
+
+/**
+ * The document service the setting chooses: CMSIS Solution's when it offers
+ * one (`auto`), else the emulator.
+ */
+export function documentServiceOf(context: vscode.ExtensionContext): { service: DocumentService; view: string } {
+    if ((readPackDocsSettings().documentService ?? 'auto') === 'auto') {
+        const fromSolution = solutionDocumentService(peekSolutionApi(vscode.extensions.getExtension(SOLUTION_EXTENSION_ID)));
+        if (fromSolution) {
+            return { service: fromSolution, view: SOLUTION_DOCUMENTS_VIEW };
+        }
+    }
+    return { service: emulatedDocumentService(context), view: EMULATED_DOCUMENTS_VIEW };
 }
 
 /** The knowledge handler's window: the two settings read per call, the project from the other two hosts. */
@@ -185,10 +275,13 @@ export function makeKnowledgeHost(docs: PackDocsHost, build: BuildInfoHost, bund
 }
 
 export function makeBuildInfoHost(): BuildInfoHost {
+    // Read once, as the gate of the source tools is: a hand-over must not name a tool the session does not list.
+    const sourceBrowsing = readSourceBrowsingGate();
     return {
         workspaceFolders,
         findFiles: (glob) => findFiles(glob, 200),
         settings: () => readBuildInfoSettings(),
+        sourceBrowsing: () => sourceBrowsing,
         log: logger,
         activeContext,
     };
@@ -213,7 +306,7 @@ export function createPackDocsHandlers(context: vscode.ExtensionContext, timeout
 
     const s = readPackDocsSettings();
     logger.info(`Pack docs: default pack root ${host.packRoot}${process.env.CMSIS_PACK_ROOT ? ' (CMSIS_PACK_ROOT)' : ' (platform default)'}, ` +
-        `page store ${host.storageDir}, extractor ${s.extractor} (${s.pdftotextPath}), maxPdfMb ${s.maxPdfMb}, ` +
+        `index in ${host.indexDir ?? host.storageDir}${host.indexDir ? ` (fallback ${host.storageDir})` : ''}, extractor ${s.extractor} (${s.pdftotextPath}), maxPdfMb ${s.maxPdfMb}, ` +
         `workspaceDocDirs ${s.workspaceDocDirs.join(', ')}, userDocsDir ${resolveUserDocsDir(s.userDocsDir)}`);
     void host.packRootFromToolchain?.();
     void docs.getExtractor().available().then((a) => {
@@ -224,5 +317,5 @@ export function createPackDocsHandlers(context: vscode.ExtensionContext, timeout
                 `set ${CONFIG}.packDocs.extractor to pdfjs (bundled), or install poppler / set ${CONFIG}.packDocs.pdftotextPath.`);
         }
     });
-    return { docs, build, knowledge };
+    return { docs, build, knowledge, source: createSourceBrowseHandler(() => effectivePackRoot(host), buildHost, timeoutInSeconds) };
 }

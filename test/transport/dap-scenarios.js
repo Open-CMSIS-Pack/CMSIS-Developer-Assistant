@@ -28,7 +28,8 @@
 //
 // No VS Code window, network, probe or GDB is involved: `vscode` is the stub
 // from vscode-stub.js, extended below with a fake debug session, adapter
-// tracker, breakpoint model, tasks and command log.
+// tracker, breakpoint model, tasks, the terminal commands VS Code reports
+// with their output (#134), and a command log.
 //
 // The scripted adapter answers the way cdt-gdb-adapter (the adapter behind
 // `gdbtarget`) answers, including where that exposes bugs in the code under
@@ -88,11 +89,17 @@
 //
 // Scenarios are independent: each gets a fresh server, a fresh fake session
 // and an empty breakpoint model, the breakpoints the session tracker saw VS
-// Code adopt from an adapter included. Module-level state in the code under test
+// Code adopt from an adapter included. No extension is installed unless a
+// scenario names some (`extensions`, by id): then VS Code reports them, and
+// lists the scenario's commands as registered. What the CMSIS Solution
+// extension knows about its active solution comes from the getters of its API
+// version 3: a scenario answers them (`getters`, by name, over the defaults),
+// they are logged as `api: <getter>`, and a scenario with `noSolutionApi`
+// is a CMSIS Solution without that API, as 1.72.0. Module-level state in the code under test
 // (the window's problem journal, whose record numbers count on across
 // scenarios and are masked in the replies, the pack-root answer, the parsed
 // SVD cache) persists across scenarios as it does across sessions in one
-// extension host; `cmsis-csolution.getPackRootPath` is answered but not
+// extension host; `getPackRootPath` is answered but not
 // logged, because it is asked once per process and would otherwise tie the
 // log of one scenario to the order they run in.
 //
@@ -132,11 +139,69 @@ const bus = {
     didChangeStackItem: emitter(),
     taskStart: emitter(),
     taskEnd: emitter(),
+    shellExecutionStart: emitter(),
 };
+
+/**
+ * A terminal command as VS Code reports it to extensions (#134): the
+ * scenario writes what the terminal receives and ends it; `read()` streams
+ * what was written after it was first called.
+ */
+function shellExecution(commandLine) {
+    const queued = [];
+    let ended = false;
+    let wake;
+    return {
+        commandLine: { value: commandLine, isTrusted: true, confidence: 2 },
+        read() {
+            return {
+                async *[Symbol.asyncIterator]() {
+                    for (;;) {
+                        while (queued.length > 0) { yield queued.shift(); }
+                        if (ended) { return; }
+                        await new Promise((resolve) => { wake = resolve; });
+                    }
+                },
+            };
+        },
+        write(data) { queued.push(data); wake?.(); },
+        end() { ended = true; wake?.(); },
+    };
+}
 const trackerFactories = [];
 
 /** The scenario being recorded; the stub hooks delegate to it. */
 let current = null;
+
+/** The repository's root: the captured build output of `src/test/fixtures/buildresult` is read from there. */
+const REPO = path.resolve(__dirname, '..', '..');
+
+/** The four catalog methods, by which the extension recognises CMSIS Solution's API. */
+const CATALOG_API = {
+    getBoards: async () => [],
+    getDevices: async () => [],
+    getDraftProjects: async () => [],
+    createNewSolution: async () => undefined,
+};
+
+/**
+ * CMSIS Solution's API version 3 as far as a build needs it (#140): the
+ * catalog methods,
+ * `getBuildResult`, which answers what the running scenario captured, and
+ * `build`, which starts the scenario's build task as the API does: with a
+ * name and a definition that show neither the solution nor the target set.
+ */
+const CAPTURING_API = {
+    ...CATALOG_API,
+    getBuildResult: async (execution) => {
+        current?.record(`getBuildResult: ${JSON.stringify(execution?.task?.name)}`);
+        return current?.capturedResult;
+    },
+    build: async (options) => {
+        current?.record(`api: build(${JSON.stringify(options)})`);
+        return current?.def.apiBuild(current, options);
+    },
+};
 
 function describeBreakpoint(bp) {
     const where = `${bp.location.uri.fsPath}:${bp.location.range.start.line + 1}`;
@@ -179,6 +244,7 @@ Object.assign(stub.debug, {
 });
 
 stub.tasks = { onDidStartTaskProcess: bus.taskStart.event, onDidEndTaskProcess: bus.taskEnd.event };
+stub.window.onDidStartTerminalShellExecution = bus.shellExecutionStart.event;
 
 // Real files, read the way VS Code's TextDocument exposes them.
 stub.workspace.openTextDocument = async (uri) => {
@@ -194,17 +260,33 @@ stub.workspace.openTextDocument = async (uri) => {
     return { uri, lineCount: lines.length, lineAt: (i) => ({ text: lines[i] }), getText: () => text };
 };
 
-// Asked once per process and cached by the code under test — see the header.
-const UNLOGGED_COMMANDS = new Set(['cmsis-csolution.getPackRootPath']);
-
 stub.commands.executeCommand = async (command, ...args) => {
     if (!current) { return undefined; }
-    if (!UNLOGGED_COMMANDS.has(command)) {
-        current.record(`command: ${command}${args.length ? ` ${JSON.stringify(args)}` : ''}`);
-    }
+    current.record(`command: ${command}${args.length ? ` ${JSON.stringify(args)}` : ''}`);
     const handler = current.commands[command];
     return handler ? handler(current, ...args) : undefined;
 };
+
+// Asked once per process and cached by the code under test — see the header.
+const UNLOGGED_GETTERS = new Set(['getPackRootPath']);
+
+/**
+ * The getters of CMSIS Solution's API version 3 as the running scenario
+ * answers them, each logged when it is asked. Undefined between scenarios
+ * and for a scenario whose CMSIS Solution has no API version 3.
+ */
+function solutionGettersApi() {
+    if (!current || current.def.noSolutionApi) { return undefined; }
+    const sc = current;
+    const api = {};
+    for (const name of Object.keys(sc.getters)) {
+        api[name] = async () => {
+            if (!UNLOGGED_GETTERS.has(name)) { sc.record(`api: ${name}`); }
+            return sc.getters[name](sc);
+        };
+    }
+    return api;
+}
 
 // ── The scripted target ────────────────────────────────────────────────────
 
@@ -1036,10 +1118,10 @@ function sessionConfig(env, kind) {
     }
 }
 
-const DEFAULT_COMMANDS = {
-    'cmsis-csolution.getSolutionFile': (sc) => path.join(sc.env.project, 'Blinky.csolution.yml'),
-    'cmsis-csolution.getActiveTargetSet': () => 'NUCLEO-F401RE',
-    'cmsis-csolution.getPackRootPath': (sc) => sc.env.packRoot,
+const DEFAULT_GETTERS = {
+    getSolutionFile: (sc) => path.join(sc.env.project, 'Blinky.csolution.yml'),
+    getActiveTarget: () => 'NUCLEO-F401RE',
+    getPackRootPath: (sc) => sc.env.packRoot,
 };
 
 class ScenarioContext {
@@ -1050,7 +1132,8 @@ class ScenarioContext {
         this.log = [];
         this.targets = [];
         this.sessionCount = 0;
-        this.commands = { ...DEFAULT_COMMANDS, ...(def.commands ?? {}) };
+        this.commands = { ...(def.commands ?? {}) };
+        this.getters = { ...DEFAULT_GETTERS, ...(def.getters ?? {}) };
     }
 
     record(line) { this.log.push(line); }
@@ -1252,10 +1335,10 @@ const SCENARIOS = [
             { tool: 'get_variables_values', args: { variableNames: ['mask', 'counter'] } },
             { tool: 'get_variables_values', args: { variableNames: ['counter'] } },
             { tool: 'get_variables_values', args: { scope: 'global' } },
-            { tool: 'get_frame_variables', args: { frameId: 1001 } },
-            { tool: 'get_frame_variables', args: { frameId: 1001, variableNames: ['config', 'password', 'api_key'] } },
-            { tool: 'get_frame_variables', args: { frameId: 1001, scope: 'local', variableNames: ['nosuch'] } },
-            { tool: 'get_frame_variables', args: { frameId: 1077 } },
+            { tool: 'get_variables_values', args: { frameId: 1001 } },
+            { tool: 'get_variables_values', args: { frameId: 1001, variableNames: ['config', 'password', 'api_key'] } },
+            { tool: 'get_variables_values', args: { frameId: 1001, scope: 'local', variableNames: ['nosuch'] } },
+            { tool: 'get_variables_values', args: { frameId: 1077 } },
         ],
     },
     {
@@ -1317,7 +1400,7 @@ const SCENARIOS = [
             { tool: 'read_peripheral_register', args: { peripheral: 'GPIOB' } },
             { tool: 'read_peripheral_register', args: { peripheral: 'RCC', register: 'CRX' } },
             { tool: 'read_peripheral_register', args: { peripheral: 'UART2' } },
-            { tool: 'lookup_register', args: { peripheral: 'USART2', register: 'CR1' } },
+            { tool: 'lookup_peripheral', args: { name: 'USART2', register: 'CR1' } },
             { tool: 'lookup_peripheral', args: { address: '0x40004404' } },
         ],
     },
@@ -1365,7 +1448,6 @@ const SCENARIOS = [
         calls: [
             { tool: 'get_session_status' },
             { tool: 'get_call_stack' },
-            { tool: 'get_fault_info' },
             { tool: 'diagnose_fault' },
             { tool: 'read_core_registers' },
         ],
@@ -1390,10 +1472,9 @@ const SCENARIOS = [
     },
     {
         name: 'fault-lockup',
-        description: 'The same fault, with the core in lockup (DHCSR.S_LOCKUP): get_fault_info and diagnose_fault say so (#3).',
+        description: 'The same fault, with the core in lockup (DHCSR.S_LOCKUP): diagnose_fault says so (#3).',
         session: { initial: { at: 'hardFault', reason: 'SIGSEGV' }, memory: { ...FAULT_WORDS, 0xe000edf0: 0x000b0003 } },
         calls: [
-            { tool: 'get_fault_info' },
             { tool: 'diagnose_fault' },
         ],
     },
@@ -1403,7 +1484,6 @@ const SCENARIOS = [
             + 'the fault registers and a read_memory there are read one word each, so the fault shows.',
         session: { initial: { at: 'hardFault', reason: 'SIGSEGV' }, memory: FAULT_WORDS, zeroScsBlocks: true },
         calls: [
-            { tool: 'get_fault_info' },
             { tool: 'diagnose_fault' },
             { tool: 'read_memory', args: { address: '0xE000ED28', length: 8 } },
         ],
@@ -1419,12 +1499,11 @@ const SCENARIOS = [
     {
         name: 'probe-wedged',
         description: 'Halted in HardFault, then the probe wedges (#3): GDB answers threads, stack and registers from its caches, but every memory read '
-            + 'fails, DHCSR included. The fault tools and read_memory answer PROBE_WEDGED with each strategy\'s cause and the hint of a launch session. '
+            + 'fails, DHCSR included. diagnose_fault and read_memory answer PROBE_WEDGED with each strategy\'s cause and the hint of a launch session. '
             + 'Afterwards get_session_status names the DHCSR read that got no answer without reading, and check_target_connection reads DHCSR again.',
         session: { initial: { at: 'hardFault', reason: 'SIGSEGV' }, memory: FAULT_WORDS, wedged: true },
         calls: [
             { tool: 'get_session_status' },
-            { tool: 'get_fault_info' },
             { tool: 'diagnose_fault' },
             { tool: 'read_memory', args: { address: '0x20017fa8', length: 32 } },
             { tool: 'get_session_status' },
@@ -1436,7 +1515,7 @@ const SCENARIOS = [
         description: 'The same wedge in a pyOCD attach session: the hint reconnects with cmsis_action detach and attach (#3).',
         session: { initial: { at: 'hardFault', reason: 'SIGSEGV' }, memory: FAULT_WORDS, wedged: true, config: 'pyocd-attach' },
         calls: [
-            { tool: 'get_fault_info' },
+            { tool: 'diagnose_fault' },
         ],
     },
     {
@@ -1769,7 +1848,7 @@ const SCENARIOS = [
             + 'PROBE_WEDGED with the hint of a launch session (#3).',
         session: { initial: { at: 'hardFault', reason: 'SIGSEGV' }, hangAfterStart: true },
         calls: [
-            { tool: 'get_fault_info', args: { timeoutMs: 15000 } },
+            { tool: 'diagnose_fault', args: { timeoutMs: 15000 } },
         ],
     },
     {
@@ -1905,6 +1984,154 @@ const SCENARIOS = [
         calls: [
             { tool: 'cmsis_action', args: { action: 'attach' } },
             { tool: 'get_session_status' },
+        ],
+    },
+    {
+        name: 'cmsis-fvp-run-eot',
+        description: 'No session: cmsis_action load_and_run whose CMSIS Run is an FVP model; the application prints its test result and asks for '
+            + 'an EOT shutdown, so the model ends with exit 0 inside the 2 s grace (#134). The run completed: the reply has the exit code, the run '
+            + 'time and the output VS Code reported for the Run terminal (its last data arrives after the task\'s end), and no probe advice; '
+            + 'status shows the result and the output again.',
+        commands: {
+            'cmsis-csolution.cmsisLoadAndRun': (sc) => {
+                const load = { name: 'CMSIS Load', source: 'Workspace', definition: { type: 'shell' } };
+                const words = ['FVP_Corstone_SSE-300', '-f', 'fvp_config.txt', '-a', 'out/Blinky/NUCLEO-F401RE/Debug/Blinky.elf'];
+                const run = { name: 'CMSIS Run', source: 'Workspace', definition: { type: 'shell' }, execution: { command: words[0], args: words.slice(1) } };
+                setTimeout(() => {
+                    sc.record(`task: start ${JSON.stringify(load.name)}`);
+                    bus.taskStart.fire({ execution: { task: load } });
+                    sc.record(`task: end ${JSON.stringify(load.name)} exitCode=0`);
+                    bus.taskEnd.fire({ execution: { task: load }, exitCode: 0 });
+                    const terminal = shellExecution(words.join(' '));
+                    sc.record(`terminal: command ${JSON.stringify(words.join(' '))} started`);
+                    bus.shellExecutionStart.fire({ execution: terminal });
+                    sc.record(`task: start ${JSON.stringify(run.name)}`);
+                    bus.taskStart.fire({ execution: { task: run } });
+                    terminal.write('telnetterminal0: Listening for serial connection on port 5000\r\n\x1b[32mHello World\x1b[0m\r\nTest_result: PASS\r\n');
+                    setTimeout(() => {
+                        sc.record(`task: end ${JSON.stringify(run.name)} exitCode=0`);
+                        bus.taskEnd.fire({ execution: { task: run }, exitCode: 0 });
+                        setTimeout(() => {
+                            terminal.write('\x04\r\nInfo: Simulation is stopping. Reason: EOT received.\r\n');
+                            terminal.end();
+                            sc.record('terminal: command ended');
+                        }, 2);
+                    }, 50);
+                }, 20);
+            },
+        },
+        calls: [
+            { tool: 'cmsis_action', args: { action: 'load_and_run' } },
+            { tool: 'cmsis_action', args: { action: 'status' } },
+        ],
+    },
+    {
+        name: 'status-active-solution',
+        description: 'No session, the CMSIS Solution extension active (#124): get_session_status names the csolution it has active and the '
+            + 'workspace folder that holds it, then, once the extension answers "", that none is active.',
+        extensions: {
+            'Arm.cmsis-csolution': { id: 'Arm.cmsis-csolution', isActive: true, extensionPath: '/ext/cmsis-csolution',
+                packageJSON: { version: '1.73.0' }, exports: { getApi: (version) => (version === 3 ? CATALOG_API : undefined) } },
+        },
+        calls: [
+            { tool: 'get_session_status' },
+            { tool: 'get_session_status', before: (sc) => { sc.getters.getSolutionFile = () => ''; } },
+        ],
+    },
+    {
+        name: 'open-solution-stray-drop-in',
+        description: 'No session, the CMSIS Solution extension active, the active csolution in a subfolder of the workspace folder and a '
+            + '.vscode.d/tasks.json at the folder root, which the extension never reads (#147): open_solution of that csolution, already '
+            + 'active, ends with the file, the folder it belongs in and how the merge runs again; once a csolution lies at the root too '
+            + '(the root drop-in is then that one\'s) the note is gone; get_session_status then names the root csolution again.',
+        extensions: {
+            'Arm.cmsis-csolution': { id: 'Arm.cmsis-csolution', isActive: true, extensionPath: '/ext/cmsis-csolution',
+                packageJSON: { version: '1.74.0' }, exports: { getApi: (version) => (version === 3 ? CATALOG_API : undefined) } },
+        },
+        getters: { getSolutionFile: (sc) => path.join(sc.env.project, 'Sensor', 'Sensor.csolution.yml') },
+        calls: [
+            {
+                tool: 'cmsis_action', args: { action: 'open_solution', path: '@Sensor/Sensor.csolution.yml' },
+                before: (sc) => {
+                    fs.renameSync(path.join(sc.env.project, 'Blinky.csolution.yml'), path.join(sc.env.project, 'Blinky.csolution.yml.aside'));
+                    fs.mkdirSync(path.join(sc.env.project, 'Sensor'), { recursive: true });
+                    fs.writeFileSync(path.join(sc.env.project, 'Sensor', 'Sensor.csolution.yml'), 'solution:\n  target-types:\n    - type: NUCLEO-F401RE\n');
+                    fs.mkdirSync(path.join(sc.env.project, '.vscode.d'), { recursive: true });
+                    fs.writeFileSync(path.join(sc.env.project, '.vscode.d', 'tasks.json'),
+                        '{ "tasks": [ { "label": "Vendor: program the debug stubs", "type": "shell", "command": "true" } ] }\n');
+                },
+            },
+            {
+                tool: 'cmsis_action', args: { action: 'open_solution', path: '@Sensor/Sensor.csolution.yml' },
+                before: (sc) => { fs.renameSync(path.join(sc.env.project, 'Blinky.csolution.yml.aside'), path.join(sc.env.project, 'Blinky.csolution.yml')); },
+            },
+            {
+                tool: 'get_session_status',
+                before: (sc) => {
+                    fs.rmSync(path.join(sc.env.project, '.vscode.d'), { recursive: true, force: true });
+                    fs.rmSync(path.join(sc.env.project, 'Sensor'), { recursive: true, force: true });
+                    sc.getters.getSolutionFile = DEFAULT_GETTERS.getSolutionFile;
+                },
+            },
+        ],
+    },
+    {
+        name: 'status-solution-too-old',
+        description: 'No session, CMSIS Solution 1.72.0 active, which offers API version 2 only: get_session_status says that the extension '
+            + 'is too old and names no solution, cmsis_action build is refused with the hint to update, and no hidden command of the '
+            + 'extension is run; cmsis_action status still answers.',
+        noSolutionApi: true,
+        extensions: {
+            'Arm.cmsis-csolution': { id: 'Arm.cmsis-csolution', isActive: true, extensionPath: '/ext/cmsis-csolution',
+                packageJSON: { version: '1.72.0' }, exports: { getApi: (version) => { if (version !== 2) { throw new Error(`No API version ${version} found`); } return CATALOG_API; } } },
+        },
+        commands: {
+            'cmsis-csolution.getSolutionFile': (sc) => path.join(sc.env.project, 'Blinky.csolution.yml'),
+            'cmsis-csolution.getActiveTargetSet': () => 'NUCLEO-F401RE',
+        },
+        calls: [
+            { tool: 'get_session_status' },
+            { tool: 'cmsis_action', args: { action: 'build' } },
+            { tool: 'cmsis_action', args: { action: 'status' } },
+        ],
+    },
+    {
+        name: 'cmsis-build-captured',
+        description: 'No session, a CMSIS Solution whose API version 3 hands out the result it captured for a build task (#140): cmsis_action build '
+            + 'starts through build() of that API, not the command, and succeeds on cbuild\'s own exit code with the warnings of its output, without a check of the image; the next build fails with the error '
+            + 'lines of its output, without a re-run of cbuild; get_recent_problems lists the lines of both builds.',
+        extensions: {
+            'Arm.cmsis-csolution': {
+                id: 'Arm.cmsis-csolution', isActive: true, extensionPath: '/ext/cmsis-csolution', packageJSON: { version: '1.73.0' },
+                exports: { getApi: (version) => (version === 3 ? CAPTURING_API : undefined) },
+            },
+        },
+        apiBuild: (sc, options) => {
+            const build = (sc.builds = (sc.builds ?? 0) + 1);
+            const exitCode = build === 1 ? 0 : 1;
+            const output = fs.readFileSync(path.join(REPO, 'src', 'test', 'fixtures', 'buildresult', build === 1 ? 'rebuild-ok.txt' : 'build-error.txt'), 'utf8');
+            const task = {
+                name: `cbuild --active "" --schema${options?.packs ? ' --packs' : ''}`, source: 'cmsis-csolution.build',
+                definition: { type: 'cmsis-csolution.build', clean: false, rebuild: false, downloadPacks: options?.packs === true, updateRte: false },
+            };
+            const execution = { task, terminate: () => undefined };
+            sc.capturedResult = { exitCode, output };
+            setTimeout(() => {
+                sc.record(`task: start ${JSON.stringify(task.name)}`);
+                bus.taskStart.fire({ execution });
+                setTimeout(() => {
+                    sc.record(`task: end ${JSON.stringify(task.name)} exitCode=${exitCode}`);
+                    bus.taskEnd.fire({ execution, exitCode });
+                }, 20);
+            }, 20);
+            return execution;
+        },
+        calls: [
+            { tool: 'cmsis_action', args: { action: 'build' } },
+            { tool: 'cmsis_action', args: { action: 'build' } },
+            { tool: 'get_recent_problems', args: { sources: ['build'], limit: 8 } },
+            // The log goes again, so that the workspace is as before the scenario.
+            { tool: 'cmsis_action', args: { action: 'status' }, before: (sc) => { fs.rmSync(path.join(sc.env.project, 'out', 'cmsis-developer-assistant'), { recursive: true, force: true }); } },
         ],
     },
 ];
@@ -2175,6 +2402,14 @@ async function runScenario(def, index, env, ctx, DebugMCPServer) {
     stub.debug.activeDebugSession = undefined;
     stub.debug.activeStackItem = undefined;
 
+    // Extensions a scenario installs, by id; VS Code then lists the scenario's commands as registered.
+    const { getExtension } = stub.extensions;
+    const { getCommands } = stub.commands;
+    if (def.extensions) {
+        stub.extensions.getExtension = (id) => def.extensions[id];
+        stub.commands.getCommands = async () => Object.keys(sc.commands);
+    }
+
     const server = new DebugMCPServer(0, 30);
     await server.initialize();
     await server.start();
@@ -2228,6 +2463,8 @@ async function runScenario(def, index, env, ctx, DebugMCPServer) {
     await client.close();
     await server.stop();
     sc.teardown();
+    stub.extensions.getExtension = getExtension;
+    stub.commands.getCommands = getCommands;
     current = null;
     return { name: def.name, description: def.description, ...(setup.length ? { setup } : {}), calls };
 }
@@ -2239,6 +2476,8 @@ async function main() {
 
     const { DebugMCPServer } = require(path.join(OUT, 'debugMCPServer.js'));
     ({ linesMissingFromStructured } = require(path.join(OUT, 'core', 'measuredMcpServer.js')));
+    // The getters of CMSIS Solution's API version 3 come from the running scenario, with or without an installed extension.
+    require(path.join(OUT, 'utils', 'solutionQueries.js')).VSCODE_SOLUTION_SOURCE.api = solutionGettersApi;
     const { registerSessionStateTracker } = require(path.join(OUT, 'utils', 'sessionStateTracker.js'));
     // What activate() does first: the DAP stopped/continued tracker.
     registerSessionStateTracker({ subscriptions: [] });

@@ -1,10 +1,10 @@
 {
-  "version": "2026.10.29",
-  "url": "https://github.com/MatthiasHertelArm/cmsis-knowledge-index/releases/download/core-2026.10.29/knowledge-core-2026.10.29.db",
-  "sha256": "5cc1b3e037d886860975280e5f93f51325d1e25be9c754ebee623de141372019",
-  "size": 66146304,
-  "units": 7145,
-  "kbCommit": "bff5475dad4df99b38f7377577d0ea11dac713db",
-  "sources": "https://github.com/MatthiasHertelArm/cmsis-knowledge-index/releases/download/core-2026.10.29/SOURCES.md",
-  "sourcesSha256": "2ff3b62b38f159d539050be531bb15648590ff9a926d60393f37ee5fb7ac620e"
+  "version": "2026.11.30",
+  "url": "https://github.com/MatthiasHertelArm/cmsis-knowledge-index/releases/download/core-2026.11.30/knowledge-core-2026.11.30.db",
+  "sha256": "bbc9bfea5e5f3cbed0311077231a460e76b9f38670dbed26b2fe618dd1336c02",
+  "size": 68333568,
+  "units": 6799,
+  "kbCommit": "60cadfa53673ec77f44103227e688f71e7a74d86",
+  "sources": "https://github.com/MatthiasHertelArm/cmsis-knowledge-index/releases/download/core-2026.11.30/SOURCES.md",
+  "sourcesSha256": "f8ae4a77ad4db6fb5fb0357df237de70d99e7b6cb7719e82a52854e96610e07c"
 }

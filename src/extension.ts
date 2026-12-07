@@ -19,11 +19,11 @@
  *
  * `activate` wires the modules together in a fixed order: settings read once
  * for this activation, the problem journal's output mirror, error sink and
- * copy command (#48), the debug-session and CMSIS task trackers, the extension
- * context for the Serial Monitor bridge (its `getApi` requires one), the agent and skill
+ * copy command (#48), the debug-session and CMSIS task trackers, the agent and skill
  * manager, the documentation handlers and their commands, this window's
  * `WindowCoordinator` (the MCP router or a worker), the MCP server definition
- * for in-editor Copilot, agent-configuration migration, the update of the tool
+ * for in-editor Copilot, the notice of a CMSIS Solution extension that is too
+ * old (`src/solutionNotice.ts`), agent-configuration migration, the update of the tool
  * rules recorded in agents' rule files, the settings listener, the agent
  * commands, Select Target Window, the serial port's status-bar item and
  * Release Serial Port (#49), and the first-run setup two seconds later.
@@ -45,13 +45,16 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { registerCmsisJobTracker } from './cmsisJobTracker';
 import { serialController } from './core/serialController';
-import { serialMonitorBridge } from './core/serialMonitorBridge';
 import { clearSvdCache } from './core/svdParser';
 import { SERVER_VERSION } from './debuggingExecutor';
 import { registerPackDocsCommands } from './packDocsCommands';
+import { WorkspaceKnowledge } from './workspaceKnowledge';
+import { registerTargetDocsView } from './targetDocsView';
 import type { PackDocsHandlers } from './packDocsDispatch';
-import { createPackDocsHandlers, readPackDocsGates } from './packDocsHost';
+import { createPackDocsHandlers, readPackDocsGates, tellAboutLegacyUserDocs } from './packDocsHost';
 import { registerSerialHandle } from './serialStatus';
+import { tellWhenSolutionTooOld, windowSolutionNoticeHost } from './solutionNotice';
+import { readSourceBrowsingGate } from './sourceBrowseHost';
 import { AgentConfigurationManager } from './utils/agentConfigurationManager';
 import { logger } from './utils/logger';
 import { notifyError, notifyWarning } from './utils/notify';
@@ -70,6 +73,7 @@ const SETUP_DELAY_MS = 2000;
 const RELOAD_BUTTON = 'Reload Window';
 const PORT_RELOAD_NOTICE = `${PRODUCT}: the server port setting changed. Reload the window to restart the MCP server on the new port.`;
 const GATES_RELOAD_NOTICE = `${PRODUCT}: the documentation / build-artefact tool setting changed. Reload the window so the next agent connection sees the new tool list.`;
+const SOURCE_RELOAD_NOTICE = `${PRODUCT}: the source-browsing tool setting changed. Reload the window so the next agent connection sees the new tool list.`;
 const DUPLICATE_PACK_DOCS_NOTICE = `${PRODUCT}: the experimental "CMSIS Pack Docs" extension is also installed. `
     + 'Its tools are now built into this extension (settings cmsis-developer-assistant.packDocs.enabled / buildInfo.enabled); '
     + 'uninstall it so agents do not see the same tool names twice.';
@@ -88,6 +92,7 @@ interface ActivationSettings {
     serialEnabled: boolean;
     packDocsEnabled: boolean;
     buildInfoEnabled: boolean;
+    sourceBrowsingEnabled: boolean;
 }
 
 /**
@@ -124,6 +129,7 @@ function readActivationSettings(): ActivationSettings {
         serialEnabled: settings.get<boolean>('serial.enabled', true),
         packDocsEnabled: gates.packDocsEnabled,
         buildInfoEnabled: gates.buildInfoEnabled,
+        sourceBrowsingEnabled: readSourceBrowsingGate(),
     };
 }
 
@@ -139,6 +145,9 @@ function logActivationSettings(active: ActivationSettings): void {
         logger.info('Serial tools are switched off (serial.enabled)');
     }
     logger.info(`Documentation tools ${active.packDocsEnabled ? 'on' : 'off'}, build-artefact tools ${active.buildInfoEnabled ? 'on' : 'off'}`);
+    if (active.sourceBrowsingEnabled) {
+        logger.info('Source-browsing tools are switched on (sourceBrowsing.enabled, experimental)');
+    }
 }
 
 /** The standalone "CMSIS Pack Docs" extension would offer the same tool names a second time. */
@@ -170,6 +179,7 @@ async function startCoordinator(
                 serialEnabled: active.serialEnabled,
                 packDocsEnabled: active.packDocsEnabled,
                 buildInfoEnabled: active.buildInfoEnabled,
+                sourceBrowsingEnabled: active.sourceBrowsingEnabled,
                 telemetry: { jsonlPath: active.telemetryJsonlPath },
             },
             packDocs,
@@ -214,10 +224,12 @@ async function onSettingsChanged(
     }
     const portChanged = touches('serverPort');
     const gateChanged = touches('packDocs.enabled') || touches('buildInfo.enabled');
-    if (!portChanged && !gateChanged) {
+    const sourceChanged = touches('sourceBrowsing.enabled');
+    if (!portChanged && !gateChanged && !sourceChanged) {
         return;
     }
-    const answer = await vscode.window.showInformationMessage(portChanged ? PORT_RELOAD_NOTICE : GATES_RELOAD_NOTICE, RELOAD_BUTTON);
+    const notice = portChanged ? PORT_RELOAD_NOTICE : gateChanged ? GATES_RELOAD_NOTICE : SOURCE_RELOAD_NOTICE;
+    const answer = await vscode.window.showInformationMessage(notice, RELOAD_BUTTON);
     if (answer === RELOAD_BUTTON) {
         await vscode.commands.executeCommand('workbench.action.reloadWindow');
     }
@@ -284,8 +296,6 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
         clearSvdCache();
         serialController.debugSessionEnded();
     }));
-    // Before the coordinator serves the serial tools: the Serial Monitor hands its API only to a caller with a context.
-    serialMonitorBridge.attach(extensionContext);
 
     const hostsTests = hostedByTestRunner(extensionContext);
     const manager = new AgentConfigurationManager(extensionContext, active.timeoutInSeconds, active.serverPort);
@@ -294,7 +304,9 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     // Every window gets the documentation handlers and commands, router or worker.
     const packDocs = createPackDocsHandlers(extensionContext, active.timeoutInSeconds);
     registerPackDocsCommands(extensionContext, packDocs);
+    registerTargetDocsView(extensionContext, packDocs);
     warnIfStandalonePackDocsInstalled();
+    const workspaceKnowledge = new WorkspaceKnowledge(packDocs.knowledge, SERVER_VERSION);
 
     if (hostsTests) {
         logger.info('Running under the extension test runner: no skill installation, agent configuration, rule file, prompt or MCP server');
@@ -303,6 +315,8 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
         // servers once, at its own activation, and never retries (Kimi Code's VS Code extension) must
         // find the port bound. The skill install alone took 0.7–1.7 s in the field, and that lost the race.
         await startCoordinator(extensionContext, active, packDocs, manager);
+        // Not awaited: the warning of a CMSIS Solution without API version 3 waits for the user's answer.
+        void tellWhenSolutionTooOld(windowSolutionNoticeHost(extensionContext));
         try {
             await manager.syncSkills('activation');
         } catch (failure) {
@@ -317,7 +331,13 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
         void manager.refreshAgentRules().catch((failure: unknown) => {
             logger.error('Updating the tool rules in the agents\' rule files failed', failure);
         });
+        // Not awaited either: the retired user documents folder, said once.
+        if (active.packDocsEnabled) {
+            void tellAboutLegacyUserDocs(extensionContext);
+        }
     }
+    // After the endpoint: a folder whose knowledge index is missing or stale asks whether to build it.
+    workspaceKnowledge.start(extensionContext, !hostsTests);
 
     extensionContext.subscriptions.push(
         vscode.workspace.onDidChangeConfiguration((change) => onSettingsChanged(change, packDocs)),

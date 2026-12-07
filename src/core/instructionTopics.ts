@@ -21,7 +21,7 @@
  * The guide is one Markdown file — the MCP resource serves it whole — with
  * sections fenced by HTML comments that Markdown renderers ignore:
  *
- *     <!-- topic: faults | Decode a HardFault: get_fault_info, the stacked frame -->
+ *     <!-- topic: faults | Decode a HardFault: diagnose_fault, the stacked frame -->
  *     ## When it faulted
  *     …
  *     <!-- /topic -->

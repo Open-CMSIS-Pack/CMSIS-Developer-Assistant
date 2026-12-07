@@ -207,7 +207,7 @@ suite('memory reads and a wedged probe (#3)', () => {
         const attach = wedgeHint('attach');
         assert.strictEqual(attach, 'This session is attached to a GDB server that lives as long as its CMSIS Run task: cmsis_action detach, '
             + 'then cmsis_action attach reconnects without a reset (pyOCD lets the target run while detached and halts it on attach); '
-            + 'then get_fault_info. If attach then fails with "could not connect", the server ended with its task (window closed or reloaded, '
+            + 'then diagnose_fault. If attach then fails with "could not connect", the server ended with its task (window closed or reloaded, '
             + 'stop_run): cmsis_action run in the window that owns the board starts it again, with a reset.');
         assert.ok(!/cmsis_action (load_and_debug|load_and_run)/.test(attach), 'an attach session is never told to re-flash');
         const launch = wedgeHint('launch');
@@ -260,9 +260,9 @@ suite('the core\'s debug status in check_target_connection and get_session_statu
 
     test('a DHCSR value says halted or not, sleeping, and lockup with the tool that reads the fault', () => {
         assert.strictEqual(dhcsrSummary(0x00030003), 'DHCSR=0x00030003 (halted)');
-        assert.strictEqual(dhcsrSummary(0x000b0003), 'DHCSR=0x000b0003 (halted, in lockup — get_fault_info)');
+        assert.strictEqual(dhcsrSummary(0x000b0003), 'DHCSR=0x000b0003 (halted, in lockup — diagnose_fault)');
         assert.strictEqual(dhcsrSummary(0x01040001), 'DHCSR=0x01040001 (not halted, sleeping)');
-        assert.strictEqual(dhcsrSummary(0xffffffff | 0), 'DHCSR=0xffffffff (halted, sleeping, in lockup — get_fault_info)');
+        assert.strictEqual(dhcsrSummary(0xffffffff | 0), 'DHCSR=0xffffffff (halted, sleeping, in lockup — diagnose_fault)');
         assert.strictEqual(ageText(12_400), '12 s');
         assert.strictEqual(ageText(119_000), '119 s');
         assert.strictEqual(ageText(2_400_000), '40 min');
@@ -273,7 +273,7 @@ suite('the core\'s debug status in check_target_connection and get_session_statu
         assert.strictEqual(connectionReport(stopped, { readable: true, dhcsr: 0x00030003 }, 'launch'),
             `${HEAD}Target state: stopped — the debug port answers: DHCSR=0x00030003 (halted).`);
         assert.strictEqual(connectionReport(stopped, { readable: true, dhcsr: 0x000b0003 }, 'launch'),
-            `${HEAD}Target state: stopped — the debug port answers: DHCSR=0x000b0003 (halted, in lockup — get_fault_info).`);
+            `${HEAD}Target state: stopped — the debug port answers: DHCSR=0x000b0003 (halted, in lockup — diagnose_fault).`);
     });
 
     test('unreadable or timed-out DHCSR: the core does not answer, reads will fail with PROBE_WEDGED, and the way to reconnect', () => {
@@ -350,7 +350,7 @@ suite('the core\'s debug status in check_target_connection and get_session_statu
 
             const locked = liveSession(() => bytes(0x000b0003));
             locked.event('stopped', { reason: 'signal', threadId: 1 });
-            assert.ok((await new DebuggingExecutor().checkTargetConnection()).endsWith('(halted, in lockup — get_fault_info).'));
+            assert.ok((await new DebuggingExecutor().checkTargetConnection()).endsWith('(halted, in lockup — diagnose_fault).'));
         });
 
         test('unreadable and timed-out DHCSR: the core does not answer, with the reconnect hint of the session\'s request', async () => {

@@ -19,7 +19,8 @@ extension also ships a knowledge index of the CMSIS procedures and reads it
 through the knowledge tools, installs one Agent Skill (`cmsis-help`, the entry
 point and health check), writes its tool rules into the agents' rule files
 when the user confirms it, and offers tools over the target's documentation
-and build artefacts.
+and build artefacts. An experimental pair of tools, off by default, answers
+where a symbol is defined, used and called, from the clangd the editor runs.
 
 The project started as a fork of microsoft/DebugMCP. The code that still
 came from there has since been replaced by independently written code
@@ -59,18 +60,24 @@ simply forwards to itself.
 | `DebugConfigurationManager` | `src/utils/debugConfigurationManager.ts` | The `launch.json` picker and configurations synthesized from the file type for `start_debugging` | [docs/architecture/debugConfigurationManager.md](docs/architecture/debugConfigurationManager.md) |
 | Window routing | `src/windowCoordinator.ts`, `src/routingDebuggingHandler.ts`, `src/controlServer.ts`, `src/utils/workspaceRegistry.ts`, `src/core/opTable.ts`, `src/core/windowHealth.ts`, `src/windowStatus.ts`, `src/core/windowStatus.ts` | Router and worker windows, the window registry and the default target, forwarding of every op, fences and health checks on the control channel, the status-bar item and Select Target Window | [docs/architecture/windowRouting.md](docs/architecture/windowRouting.md) |
 | `AgentConfigurationManager` | `src/utils/agentConfigurationManager.ts`, `src/core/agentRules.ts`, `src/utils/agentRuleFiles.ts` | Registers the server in AI agents' configuration files, installs the `cmsis-help` skill (and removes, marker-guarded, the skills earlier releases installed), and writes the tool rules into the agents' rule files the user confirms | [docs/architecture/agentConfigurationManager.md](docs/architecture/agentConfigurationManager.md) |
-| `PackDocsHandler` / `BuildInfoHandler` | `src/packDocsHandler.ts`, `src/buildInfoHandler.ts`, `src/core/packDocs/`, `src/core/buildInfo/` | Documentation tools (pack PDFs, Arm documents, user and workspace documents, core SVDs) and build-artefact tools (ELF, map file, build log); both on by default and routed like every other op | [docs/architecture/packDocs.md](docs/architecture/packDocs.md) |
-| `KnowledgeHandler` | `src/knowledgeHandler.ts`, `src/knowledgeTools.ts`, `src/core/knowledge/`, `src/knowledgePanel.ts`, `src/knowledgePanelPage.ts` | Experimental knowledge tools over the knowledge index — the core index the extension ships (`resources/knowledge/core.db`), the `.knowledge/knowledge.db` of the installed packs, a workspace folder's `.cmsis/knowledge.db`: search by summaries scoped to the active target, the whole unit, one hop in the graph; always on, routed with the documentation ops. The knowledge browser, a read-only panel over the same index | [docs/architecture/knowledge.md](docs/architecture/knowledge.md) |
+| `PackDocsHandler` / `BuildInfoHandler` | `src/packDocsHandler.ts`, `src/buildInfoHandler.ts`, `src/core/packDocs/`, `src/core/buildInfo/`, `src/docService/` (the document service: contract and emulator, isolated), `src/targetDocsView.ts` | Documentation tools (pack PDFs, Arm documents, user and workspace documents, core SVDs) and build-artefact tools (ELF, map file, build log); both on by default and routed like every other op | [docs/architecture/packDocs.md](docs/architecture/packDocs.md) |
+| `KnowledgeHandler` | `src/knowledgeHandler.ts`, `src/knowledgeTools.ts`, `src/core/knowledge/`, `src/knowledgePanel.ts`, `src/knowledgePanelPage.ts`, `src/workspaceKnowledge.ts` | Knowledge tools over the knowledge index — the core index the extension ships (`resources/knowledge/core.db`), the `.knowledge/knowledge.db` of the installed packs, a workspace folder's `.cmsis/knowledge.db`: search by summaries scoped to the active target, the whole unit, one hop in the graph; always on, routed with the documentation ops. The knowledge browser, a read-only panel over the same index. The builder of a workspace's index from its `.cmsis/units/` (`src/core/knowledge/indexer.ts`, the format of `cmsis-knowledge build --workspace`) and the notification that offers it | [docs/architecture/knowledge.md](docs/architecture/knowledge.md) |
+| `SourceBrowseHandler` | `src/sourceBrowseHandler.ts`, `src/sourceBrowseTools.ts`, `src/sourceBrowseHost.ts`, `src/core/sourceBrowse/` | Experimental source-browsing tools, off unless `sourceBrowsing.enabled`: `source_find` (what a C or C++ symbol is, where it is declared and defined, what can be asked about it) and `source_get` (its definition, references, callers, callees, type hierarchy), asked of the editor's clangd through the clangd extension's language client. Nothing is installed or configured: a missing clangd or compile database is a refusal that says so | [docs/architecture/sourceBrowsing.md](docs/architecture/sourceBrowsing.md) |
 | `skills/` | `skills/cmsis-help/`, `skills/catalog.json` | The one installed skill and its generated installer catalog. Knowledge procedure sources, assets and routing definitions are authored in `cmsis-knowledge-base/sources/cda-procedures`; the extension consumes their pinned index | [skills/README.md](skills/README.md) |
 
-Smaller parts: `src/serialHandler.ts` with `src/core/serialController.ts`,
-`src/core/serialMonitorBridge.ts` and `src/core/serialLease.ts` (the
+Smaller parts: `src/serialHandler.ts` with `src/core/serialController.ts`
+and `src/core/serialLease.ts` (the
 `serial_*` tools and when a held port is released;
 [docs/architecture/serial.md](docs/architecture/serial.md));
 `src/utils/sessionStateTracker.ts` (which session is active, stop events);
+`src/solutionNotice.ts` (the warning at activation for a CMSIS Solution
+without API version 3);
 `src/cmsisJobTracker.ts` (the window's CMSIS tasks, the `cmsis_action` jobs
-and what holds the probe); `src/cmsisBuildDiagnosis.ts` with
-`src/core/buildFailure.ts` (the error lines of a failed build);
+and what holds the probe); `src/runOutputCapture.ts` with
+`src/core/runOutput.ts` (what the CMSIS Run task printed, as VS Code reports
+its terminal); `src/cmsisBuildDiagnosis.ts` with
+`src/core/buildFailure.ts` and `src/core/buildResult.ts` (the error lines
+of a failed build, the warnings of a successful one);
 `src/core/problemJournal.ts`, `src/core/problemFeed.ts` and
 `src/windowProblems.ts` (the window's problem journal behind
 `get_recent_problems`; sources append through `problemJournal()`);
@@ -86,6 +93,15 @@ the agent guide), where most modules do not import `vscode` at all.
   workspace with a `*.csolution.yml`. It binds the MCP endpoint before it
   installs the skill or migrates agent files: Kimi Code's VS Code extension
   connects once, at its own activation, and never retries.
+- **Extension dependency:** the manifest names CMSIS Solution
+  (`Arm.cmsis-csolution`) in `extensionDependencies`. VS Code installs it
+  with the extension and activates it first, in every window, so
+  `activate()` starts when CMSIS Solution's has resolved (0.06 to 0.1 s
+  later in a window that has started before, 2.6 s at the first start after
+  CMSIS Solution was installed; 1.72.0 on macOS, 2026-11-23) and not at all
+  where CMSIS Solution is missing, disabled or fails to activate. A manifest
+  cannot ask for a version: `src/solutionNotice.ts` warns at activation when
+  the extension offers no API version 3.
 - **MCP endpoint:** `http://localhost:{serverPort}/mcp` (port 3001 by
   default), Streamable HTTP, bound to 127.0.0.1. The legacy `/sse` route
   answers 410.
@@ -103,9 +119,10 @@ the agent guide), where most modules do not import `vscode` at all.
 | `npm run package` | `build`, then a platform-specific VSIX (`scripts/package.ts`) |
 | `npm run lint` | ESLint over `src/` |
 | `npm run lint:md` | markdownlint over the repository's Markdown with `.github/markdownlint.jsonc` (`docs/architecture/`, `CHANGELOG.md` and build folders are skipped) |
-| `npm test` | Compile and lint first (`pretest`), then run `src/test/*.test.ts` inside VS Code with `vscode-test`, coverage into `coverage/` |
+| `npm test` | Compile and lint first (`pretest`), then run `src/test/*.test.ts` inside VS Code with `vscode-test`, coverage into `coverage/`. The test window opens its Output view on the extension's log (`src/test/revealLog.ts`). The run does not install the manifest's extension dependency (`skipExtensionDependencies` in `.vscode-test.mjs`): the suites serve stand-ins of CMSIS Solution and expect a VS Code without it. VS Code therefore does not activate the extension in this run, the suites call the modules directly, and `config-scenarios.js` is the check of `activate()` |
 | `npm run test:transport` | Compile, then `test/transport/session-lifecycle.js` and `test/transport/two-window-routing.js` over real sockets |
 | `npm run test:surface` | Compile, then compare everything an agent can see without hardware — the initialize result, `tools/list`, the resources and each tool's reply without a session — with `test/transport/surface.snapshot.json`. Pass `-- --update` only for an intended change. The snapshot depends on the host, so this is a local check, not a CI job |
+| `npm run test:mutation` | Compile, then mutation testing with Stryker (`stryker.config.mjs`): copies the checkout into `.stryker-tmp/`, inserts mutants into the files of `src/core/`, compiles the copy with `compile` and runs the unit tests headlessly, in Node with `test/transport/vscode-stub.js`, against each mutant. A mutant no test fails on has survived and marks behaviour no test pins down; `reports/mutation/mutation.html` shows them by line, `mutation.json` beside it is for a script or an agent. Six suites are left out (`mochaOptions.ignore`): they need more of VS Code than the stub offers. A test that fails for a reason of its own would count as a kill, so one with a wall-clock limit skips itself under instrumentation (`'__stryker__' in globalThis`), as the stress test of `symptomPattern.test.ts` and the two watcher tests of `docService.test.ts` do; their suites stay in the run, and `docService.test.ts` has the only tests of `src/core/packDocs/documentApi.ts`. Run it for one module, `-- --mutate src/core/<file>.ts` (about two minutes for 200 mutants); the whole of `src/core/` has about 31 000 mutants (31 299 in 112 files on 2026-11-25), about five hours at that rate. Incremental: a second run tests only the mutants whose code or tests changed, `-- --force` tests all again. Needs Node 22. A local check, not a CI job |
 | `npm run provenance:check` | Per file, the lines shared with microsoft/DebugMCP (clones it once, so it needs network the first time). With `-- --gate` it fails when a gated file — any path DebugMCP ever had, or any file added since the rewrite began, unless it still carries the Microsoft line or is on the script's exemption list — contains more than five lines found anywhere in DebugMCP's history. `-- --lines <file>` prints DebugMCP text; do not use it while writing independent code |
 | `npm run skills:sync` | Regenerate `skills/catalog.json` from the skills `scripts/skills.config.json` lists and copy the tool-contract blocks into their files; no network. Each `$name` hand-over must name a skill of the extension or a procedure of the pinned core index, so `core.db` must be fetched. Run it after editing a skill's frontmatter, `scripts/skills.config.json` or `docs/agent-resources/tool-contract.md` |
 | `npm run knowledge:fetch` | Download the core knowledge index `resources/knowledge/core.lock.json` pins (a release in the public repository `MatthiasHertelArm/cmsis-knowledge-index`, where the knowledge base publishes its index) into `resources/knowledge/core.db` when the file is missing or its sha256 differs; hash and size checked; the same for `resources/knowledge/SOURCES.md`, the attribution of the index's sources, which is committed (`sources`, `sourcesSha256` of the lock). The CI package job runs it before packaging |
@@ -118,7 +135,12 @@ scripted `gdbtarget` sessions), `test/transport/config-scenarios.js` (agent
 configuration files, launch configurations, activation) and
 `test/transport/executor-cases.js` (the executor alone). The first two take
 `--update` for an intended change. `test/transport/packaged-vsix.js <vsix>`
-checks a built package.
+checks a built package. `test/transport/source-clangd.js` asks the source
+tools' questions of a clangd of the machine (from the `PATH`, or `CLANGD`)
+over a small project it writes; its answers depend on that clangd, so it is a
+local check. Without a clangd on the `PATH` it says so and passes; a `CLANGD`
+that is no clangd, a clangd that exits or stays silent, and a run that ends
+before its summary fail.
 
 ## Settings
 
@@ -129,13 +151,14 @@ checks a built package.
 | `cmsis-developer-assistant.dapRequestTimeoutMs` | 10000 | Deadline of one DAP request |
 | `cmsis-developer-assistant.memoryReadTimeoutMs` | 30000 | Deadline of a read that takes several requests (memory, registers, peripherals) |
 | `cmsis-developer-assistant.redactSecrets` | `true` | Withhold variable and expression values that look like credentials; raw target reads are never redacted |
-| `cmsis-developer-assistant.build.diagnosticRerun` | `true` | After a failed build, and after one that exited 0 without rewriting its image (CMSIS Solution reports 0 for failed builds too), re-run cbuild once with `--log` (no pack download, RTE update or clean; 120 s cap) so the `cmsis_action` result shows the error lines; off leaves only the csolution messages of `cbuild-idx.yml`. Scope `window` |
-| `cmsis-developer-assistant.serial.enabled` | `true` | Offer the eleven `serial_*` tools |
+| `cmsis-developer-assistant.build.diagnosticRerun` | `true` | After a failed build, and after one that exited 0 without rewriting its image (CMSIS Solution reports 0 for failed builds too), re-run cbuild once with `--log` (no pack download, RTE update or clean; 30 min cap, also stopped by `cmsis_action stop_build`, and a stopped re-run reports only what it printed before the stop) so the `cmsis_action` result shows the error lines; off leaves only the csolution messages of `cbuild-idx.yml`. Not used where CMSIS Solution hands out the result it captured for the build task (`getBuildResult` of its API version 3): the exit code and the lines are then the build's own. Scope `window` |
+| `cmsis-developer-assistant.serial.enabled` | `true` | Offer the six `serial_*` tools |
 | `cmsis-developer-assistant.serial.idleCloseSeconds` | 300 | Release a serial port an agent opened after this many seconds without a serial tool call; 0 is off. Scope `window` |
 | `cmsis-developer-assistant.telemetry.jsonlPath` | `""` | Append one JSON line per tool call to this file; empty is off |
 | `cmsis-developer-assistant.agentRules.install` | `"ask"` | `ask`: step 2 of the setup offers to add the tool rules to the agents' rule files, each change shown as a diff and written only when confirmed, and activation offers to update the blocks it wrote when the rules change; `never`: no rule file is touched. Scope `application` |
-| `cmsis-developer-assistant.packDocs.enabled` | `true` | Offer the five documentation tools; off drops them from the tool list. PDF text comes from the bundled pdf.js, or from `pdftotext` when `packDocs.extractor` says so; `packDocs.*` also set the size limit, unlisted pack PDFs and the workspace and user document folders |
+| `cmsis-developer-assistant.packDocs.enabled` | `true` | Offer the five documentation tools; off drops them from the tool list. PDF text comes from the bundled pdf.js, or from `pdftotext` when `packDocs.extractor` says so; `packDocs.*` also set the size limit, unlisted pack PDFs, the workspace and user document folders, whether a failed `fetch_doc` is written into CMSIS Solution's `~/.cmsis/docs.yml` (`packDocs.inventoryRequests`, off), and who keeps the documents (`packDocs.documentService`: `auto` = CMSIS Solution's service or the emulator, `emulated`; the emulator keeps them in CMSIS Solution's folder `~/.cmsis/`: `docs.yml`, `docs.xtra.yml` for what that file has no field for, copies and their search index under `docs/`); `packDocs.userDocsDir` names the retired user folder, which is no longer read: a notice says so once when it still holds PDFs |
 | `cmsis-developer-assistant.buildInfo.enabled` | `true` | Offer the five build-artefact tools; off drops them from the tool list; `buildInfo.maxSymbols` (20) and `buildInfo.logGlobs` tune them |
+| `cmsis-developer-assistant.sourceBrowsing.enabled` | `false` | Offer the two source-browsing tools (experimental, and therefore off by default); they answer from the editor's clangd and install or configure nothing |
 | `cmsis-developer-assistant.knowledge.indexPath` | (empty) | The knowledge index the knowledge tools read, always on. Empty uses the core index the extension ships (`resources/knowledge/core.db`); a path replaces it, for testing a rebuilt index. Packs and the workspace add their own indexes. Read on every call. |
 | `cmsis-developer-assistant.knowledge.includeIncomplete` | `false` | Include placeholder knowledge units in searches. Off leaves them out; failed-build hints never name them. Read on every call. |
 
@@ -143,8 +166,8 @@ checks a built package.
 every failed build and `serial.idleCloseSeconds` at each `serial_open`. The
 port, the timeouts, the tool-group switches and the telemetry file are read
 at activation; after a change the window has to be reloaded, and the
-extension offers to do it when the port, `packDocs.enabled` or
-`buildInfo.enabled` changes.
+extension offers to do it when the port, `packDocs.enabled`,
+`buildInfo.enabled` or `sourceBrowsing.enabled` changes.
 
 ## Documents served to agents
 
@@ -193,6 +216,8 @@ served topic to at most 7 000 bytes, and a few phrases.
   its native binary, and shipped in `node_modules` (see
   `docs/packaging-esbuild.md`)
 - `pdfjs-dist`: PDF text for the documentation tools, on a worker thread
+- `fast-check` (dev): property-based tests inside the mocha suites, with a
+  fixed seed so that a mutation run judges the same values every time
 
 ## Writing code
 

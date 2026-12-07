@@ -75,7 +75,11 @@ Other agents that support MCP may also work; the Agent Skills format adds the
 CMSIS Developer Assistant is free to use and works in combination with:
 
 - [CMSIS Solution](https://marketplace.visualstudio.com/items?itemName=Arm.cmsis-csolution) to
-  create, configure, and build CMSIS solutions.
+  create, configure, and build CMSIS solutions. VS Code installs it together
+  with the assistant, which names it as an extension dependency. A release
+  after 1.72.0 is needed: `cmsis_query` and `cmsis_action` use its API
+  version 3, and the assistant warns at start-up when the installed one is
+  older.
 - [CMSIS Debugger](https://marketplace.visualstudio.com/items?itemName=Arm.vscode-cmsis-debugger) to
   program and debug Arm Cortex-M targets.
 - An AI coding agent that supports MCP; the
@@ -189,8 +193,7 @@ name is prefixed with **CMSIS Developer Assistant:**.
 | **Release Serial Port** | Return an agent-held serial port to the Serial Monitor or another application. |
 | **List Target Documentation** | List the current target's manuals, datasheets, Arm documents, and imported PDFs. |
 | **Index Target Documentation** | Index all target PDFs now so searches are immediately available. |
-| **Import Document for Current Target** | Import and attribute PDFs that are not supplied by a software pack. |
-| **Open User Documents Folder** | Open the folder containing imported target documentation. |
+| **Import Document for Current Target** | Add a document that is not supplied by a software pack (a file or a URL) to the target's documents, for you or the project; or in the CMSIS view's documents (CMSIS Solution after 1.72.0). |
 | **Open Pack Docs Panel** | Inspect target documents, SVD peripherals, index state, and documentation tools. |
 | **Open Knowledge Browser** | Search the knowledge base and explore relationships between topics. |
 | **Copy Recent Problems** | Copy recent errors and warnings, with their source and suggested next step. |
@@ -248,7 +251,8 @@ embedded-software terminology.
 > Assistant cannot access those documents directly.
 >
 > Use **CMSIS Developer Assistant: Open Pack Docs Panel** to see which documents are available to the AI
-> agent. If a required manual is missing, download a copy and add it with
+> agent. If a required manual is missing, download a copy and add it with **Add Document** on the board or
+> device in the CMSIS view (CMSIS Solution after 1.72.0), or with
 > **CMSIS Developer Assistant: Import Document for Current Target**.
 
 Documentation tools are enabled by default. Disabling

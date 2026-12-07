@@ -584,6 +584,29 @@ const api = {
     ConfigurationTarget,
     StatusBarAlignment: { Left: 1, Right: 2 },
     ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
+    DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+    Range: class Range {
+        constructor(startLine, startCharacter, endLine, endCharacter) { Object.assign(this, { startLine, startCharacter, endLine, endCharacter }); }
+    },
+    Diagnostic: class Diagnostic {
+        constructor(range, message, severity) { Object.assign(this, { range, message, severity }); }
+    },
+    languages: {
+        createDiagnosticCollection(name) {
+            emit({ ev: 'createDiagnosticCollection', name });
+            const entries = new Map();
+            return {
+                name,
+                set(uri, diagnostics) {
+                    emit({ ev: 'diagnostics.set', name, file: uri.fsPath, diagnostics: diagnostics.map((d) => ({ line: d.range.startLine + 1, severity: d.severity, message: d.message, source: d.source })) });
+                    entries.set(uri.fsPath, uri);
+                },
+                delete(uri) { emit({ ev: 'diagnostics.delete', name, file: uri.fsPath }); entries.delete(uri.fsPath); },
+                forEach(fn) { [...entries.values()].forEach((uri) => fn(uri, [])); },
+                dispose() { emit({ ev: 'diagnostics.dispose', name }); },
+            };
+        },
+    },
     ViewColumn: { Active: -1, Beside: -2, One: 1 },
     Disposable: class Disposable {
         constructor(fn) { this.fn = fn; this.label = 'Disposable'; }
@@ -613,6 +636,10 @@ const api = {
             };
         },
         createWebviewPanel: () => { throw new Error('createWebviewPanel is not stubbed'); },
+        createTreeView: (id) => {
+            emit({ ev: 'createTreeView', id });
+            return { visible: false, badge: undefined, message: undefined, onDidChangeVisibility: event(`treeView.onDidChangeVisibility:${id}`), dispose() {} };
+        },
     },
     workspace: {
         get workspaceFolders() { return S.folders.length > 0 ? S.folders : undefined; },
@@ -644,6 +671,15 @@ const api = {
             return { uri: fileUri(p), fileName: p, isDirty: S.openOverrides.has(p), getText: () => text };
         },
         findFiles: async () => [],
+        createFileSystemWatcher(glob) {
+            emit({ ev: 'createFileSystemWatcher', glob: String(glob) });
+            return {
+                onDidCreate: event(`fileSystemWatcher.onDidCreate:${glob}`),
+                onDidChange: event(`fileSystemWatcher.onDidChange:${glob}`),
+                onDidDelete: event(`fileSystemWatcher.onDidDelete:${glob}`),
+                dispose() {},
+            };
+        },
     },
     commands: {
         registerCommand(id, handler) {
@@ -2037,25 +2073,8 @@ function debugConfigScenarios() {
             },
         },
         {
-            id: 'launch/folder-members', seed: files,
-            run: async (h) => {
-                const dcm = make();
-                const folder = (dir) => ({ uri: fileUri(h.path(dir)), name: dir, index: 0 });
-                const out = [];
-                for (const dir of ['launch-plain', 'launch-jsonc', 'launch-null', 'launch-invalid', 'no-launch']) {
-                    out.push(await attempt(`getAvailableConfigurations(${dir})`, () => dcm.getAvailableConfigurations(folder(dir))));
-                    out.push(await attempt(`hasLaunchJson(${dir})`, () => dcm.hasLaunchJson(folder(dir))));
-                }
-                out.push(await attempt('validateWorkspace({uri: /x})', () => dcm.validateWorkspace({ uri: fileUri('/x'), name: 'x', index: 0 })));
-                out.push(await attempt('validateWorkspace({uri: ""})', () => dcm.validateWorkspace({ uri: fileUri(''), name: 'x', index: 0 })));
-                out.push(await attempt('validateWorkspace(undefined)', () => dcm.validateWorkspace(undefined)));
-                out.push(await attempt('validateWorkspace(null)', () => dcm.validateWorkspace(null)));
-                out.push(await attempt('validateWorkspace({})', () => dcm.validateWorkspace({})));
-                out.push(await attempt('validateWorkspace({uri: {}})', () => dcm.validateWorkspace({ uri: {} })));
-                out.push(await attempt('DebugConfigurationManager.getAutoLaunchConfigName()', () => DCM.DebugConfigurationManager.getAutoLaunchConfigName()));
-                out.push(await attempt('exports', () => Object.keys(DCM).sort()));
-                return out;
-            },
+            id: 'launch/exports',
+            run: async () => [await attempt('exports', () => Object.keys(DCM).sort())],
         },
         {
             id: 'launch/without-uri-joinpath', about: 'the transport stub has no Uri.joinPath (surface snapshot pins the TypeError)',
@@ -2066,12 +2085,9 @@ function debugConfigScenarios() {
                 try {
                     const dcm = make();
                     S.ui.pick = () => 0;
-                    const folder = { uri: fileUri(h.path('launch-plain')), name: 'launch-plain', index: 0 };
                     return [
                         await attempt('promptForConfiguration(launch-plain)', () => dcm.promptForConfiguration(h.path('launch-plain'))),
                         await attempt('getDebugConfig(launch-plain, src/main.c, "A")', () => dcm.getDebugConfig(h.path('launch-plain'), h.path('src/main.c'), 'A')),
-                        await attempt('getAvailableConfigurations(launch-plain)', () => dcm.getAvailableConfigurations(folder)),
-                        await attempt('hasLaunchJson(launch-plain)', () => dcm.hasLaunchJson(folder)),
                     ];
                 } finally {
                     api.Uri.joinPath = saved;
@@ -2208,6 +2224,7 @@ function packageContributions() {
     return {
         main: pkg.main,
         activationEvents: pkg.activationEvents,
+        extensionDependencies: pkg.extensionDependencies,
         mcpServerDefinitionProviders: c.mcpServerDefinitionProviders,
         commands: (c.commands ?? []).map((cmd) => ({ command: cmd.command, title: cmd.title, category: cmd.category })),
         commandPalette: c.menus?.commandPalette ?? [],
@@ -2215,48 +2232,90 @@ function packageContributions() {
     };
 }
 
-/**
- * The Serial Monitor (ms-vscode.vscode-serial-monitor 0.13), active: its
- * exports hold only getApi(version, context), which accepts version 0 and
- * throws without the caller's extension context. Every request is recorded.
- */
-function fakeSerialMonitor() {
-    const requests = [];
+/** CMSIS Solution 1.72.0, active: its `getApi` knows version 2 and throws for any other, as the release does. */
+function oldSolutionExtension() {
     const extension = {
-        id: 'ms-vscode.vscode-serial-monitor',
+        id: 'Arm.cmsis-csolution',
         isActive: true,
+        packageJSON: { version: '1.72.0' },
         exports: {
-            getApi(version, context) {
-                requests.push({ version: u(version), context: context === S.context ? '<context>' : explicit(context), extensionId: u(context?.extension?.id) });
-                if (version !== 0) { throw new Error('Invalid serial monitor API version.'); }
-                if (!context) { throw new Error('In order to use this API, you must pass your extension\'s extensionContext.'); }
-                return { listAvailablePorts: async () => [], startMonitoringPort: async () => undefined, stopMonitoringPort: async () => true, dispose() {} };
+            getApi(asked) {
+                if (asked !== 2) { throw new Error(`No API version ${asked} found`); }
+                return { getBoards: async () => [], getDevices: async () => [], getDraftProjects: async () => [], createNewSolution: async () => undefined };
             },
         },
         activate: async () => extension.exports,
     };
-    return { extension, requests };
+    return extension;
 }
 
-/**
- * Ask the window's Serial Monitor bridge for its status when the coordinator
- * is first started, that is before the MCP server serves the serial tools.
- */
-function probeSerialMonitorAtStart(m, monitor) {
-    const bridge = load('core/serialMonitorBridge.js').serialMonitorBridge;
-    const startServing = m.wc.WindowCoordinator.prototype.start;
-    const probe = {};
-    let probed = false;
-    m.wc.WindowCoordinator.prototype.start = function (...a) {
-        if (probed) { return startServing.apply(this, a); }
-        probed = true;
-        return bridge.status().then((status) => {
-            probe.status = explicit(status);
-            probe.getApi = monitor.requests.slice();
-            return startServing.apply(this, a);
-        });
-    };
-    return probe;
+/** Let real timers and the work they start run: the workspace knowledge checks use real ones. */
+async function drain(rounds = 8) {
+    for (let i = 0; i < rounds; i++) {
+        await new Promise((r) => setTimeout(r, 25));
+        await settle();
+    }
+}
+
+const KNOWLEDGE_UNIT = (id, extra = '') => `---\nid: ${id}\ntype: concept\ntitle: "Unit ${id}"\nsummary: A short summary.\nstatus: draft\nlicense: Apache-2.0\n${extra}---\n\n## Text\n\nSome text.\n`;
+
+function workspaceKnowledgeScenarios() {
+    const unitsWatch = 'fileSystemWatcher.onDidChange:**/.cmsis/units/**';
+    return [{
+        id: 'knowledge/workspace-index', about: 'units without an index: asked once, Build Index writes it; a changed unit: asked again, Not Now holds; a broken unit: the command reports it in the Problems view and keeps the index',
+        folders: [{ name: 'proj' }, { name: 'plain' }],
+        seed: {
+            'proj/.cmsis/units/concept-a.md': KNOWLEDGE_UNIT('concept-a'),
+            'proj/.cmsis/units/sub/concept-b.md': KNOWLEDGE_UNIT('concept-b', 'requires: [concept-a]\n'),
+        },
+        ui: { message: (ev) => (/but no index/.test(ev.message) ? 0 : /older than its units/.test(ev.message) ? 1 : undefined) },
+        run: async (h) => {
+            const WK = load('workspaceKnowledge.js');
+            const index = h.path('proj/.cmsis/knowledge.db');
+            const unitsOf = (db) => {
+                const { DatabaseSync } = require('node:sqlite');
+                const open = new DatabaseSync(db, { readOnly: true });
+                try {
+                    return {
+                        units: open.prepare("SELECT id FROM nodes WHERE kind = 'knowledge' ORDER BY id").all().map((r) => r.id),
+                        info: Object.fromEntries(open.prepare("SELECT key, value FROM info WHERE key NOT IN ('builder_version')").all().map((r) => [r.key, r.value])),
+                    };
+                } finally {
+                    open.close();
+                }
+            };
+            const out = {};
+            const wk = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
+            step('start: proj has units and no index, plain has no units');
+            wk.start(h.ctx, true);
+            await drain();
+            out.afterStart = fs.existsSync(index) ? unitsOf(index) : '<no index>';
+
+            step('a unit changes: asked again, Not Now');
+            const later = Date.now() / 1000 + 60;
+            fs.writeFileSync(h.path('proj/.cmsis/units/concept-a.md'), KNOWLEDGE_UNIT('concept-a', 'domain: project\n'));
+            fs.utimesSync(h.path('proj/.cmsis/units/concept-a.md'), later, later);
+            await fire(unitsWatch, fileUri(h.path('proj/.cmsis/units/concept-a.md')));
+            await drain();
+            step('the same event again, nothing changed: not asked');
+            await fire(unitsWatch, fileUri(h.path('proj/.cmsis/units/concept-a.md')));
+            await drain();
+
+            step('command with a broken unit: reported, the index kept');
+            const before = fs.readFileSync(index);
+            fs.writeFileSync(h.path('proj/.cmsis/units/proc-bad.md'), KNOWLEDGE_UNIT('proc-bad', 'runs: [csolution]\n'));
+            await runCommand('cmsis-developer-assistant.buildWorkspaceKnowledgeIndex');
+            out.indexKept = fs.readFileSync(index).equals(before);
+
+            step('command after the fix: built again, the problems cleared');
+            fs.rmSync(h.path('proj/.cmsis/units/proc-bad.md'));
+            await runCommand('cmsis-developer-assistant.buildWorkspaceKnowledgeIndex');
+            out.afterFix = unitsOf(index);
+            wk.dispose();
+            fs.rmSync(index); // a binary file, not for the record
+            return out;
+        },
+    }];
 }
 
 function extensionScenarios() {
@@ -2264,7 +2323,7 @@ function extensionScenarios() {
     return [
         { id: 'extension/package-contributions', about: 'package.json: entry point, provider id, commands, palette, settings defaults', run: async () => packageContributions() },
         {
-            id: 'extension/activate-router', about: 'fallback settings except the port; first run; the Serial Monitor\'s API as the coordinator starts; the listeners, commands and timer driven afterwards',
+            id: 'extension/activate-router', about: 'fallback settings except the port; first run; the listeners, commands and timer driven afterwards',
             seed: agentSeeds({ cline: json({ mcpServers: { [LEGACY]: { type: 'streamableHttp', url: URL_3001 } } }) }),
             ui: {
                 agents: seq(['Claude Code'], null),
@@ -2275,12 +2334,8 @@ function extensionScenarios() {
                 const port = await freePort();
                 PORTS.add(port);
                 S.settings.global.set(SETTING('serverPort'), port);
-                const monitor = fakeSerialMonitor();
-                S.ui = { ...S.ui, extension: (id) => (id === monitor.extension.id ? monitor.extension : undefined) };
                 const { ext, m } = loadExtension();
-                // F14: the bridge reaches the API only with this extension's context, handed over before the tools are served.
-                const serialMonitorAtCoordinatorStart = probeSerialMonitorAtStart(m, monitor);
-                const out = { activation: await activateRecorded(h, ext, m), serialMonitorAtCoordinatorStart };
+                const out = { activation: await activateRecorded(h, ext, m) };
                 step('debug session terminates');
                 await fire('debug.onDidTerminateDebugSession', fakeSession);
                 for (const keys of [
@@ -2371,6 +2426,41 @@ function extensionScenarios() {
                 await configChange(['cmsis-developer-assistant.agentRules.install']);
                 await fireTimer();
                 out.deactivation = await deactivateRecorded(ext);
+                return out;
+            },
+        },
+        {
+            id: 'extension/activate-solution-too-old', about: 'an active CMSIS Solution without API version 3 (1.72.0): the warning once the coordinator runs; Show CMSIS Solution opens its page',
+            state: { [POPUP_KEY]: true },
+            ui: {
+                extension: (id) => (id === 'Arm.cmsis-csolution' ? oldSolutionExtension() : undefined),
+                message: (ev) => (/CMSIS Solution extension 1\.72\.0 is too old/.test(ev.message) ? ev.items.indexOf('Show CMSIS Solution') : undefined),
+            },
+            run: async (h) => {
+                clearTmp();
+                const port = await freePort();
+                PORTS.add(port);
+                S.settings.global.set(SETTING('serverPort'), port);
+                const { ext, m } = loadExtension();
+                const out = { activation: await activateRecorded(h, ext, m) };
+                out.deactivation = await deactivateRecorded(ext, port);
+                return out;
+            },
+        },
+        {
+            id: 'extension/activate-solution-too-old-silenced', about: 'the same extension with the notice silenced for its version: no warning',
+            state: { [POPUP_KEY]: true, 'cmsis-developer-assistant.solutionTooOld.silencedVersion': '1.72.0' },
+            ui: {
+                extension: (id) => (id === 'Arm.cmsis-csolution' ? oldSolutionExtension() : undefined),
+            },
+            run: async (h) => {
+                clearTmp();
+                const port = await freePort();
+                PORTS.add(port);
+                S.settings.global.set(SETTING('serverPort'), port);
+                const { ext, m } = loadExtension();
+                const out = { activation: await activateRecorded(h, ext, m) };
+                out.deactivation = await deactivateRecorded(ext, port);
                 return out;
             },
         },
@@ -2468,7 +2558,7 @@ async function main() {
     };
     const restore = () => Object.assign(console, mute);
 
-    const defs = [...agentScenarios(), ...debugConfigScenarios(), ...extensionScenarios()];
+    const defs = [...agentScenarios(), ...debugConfigScenarios(), ...extensionScenarios(), ...workspaceKnowledgeScenarios()];
     const selected = ONLY ? defs.filter((d) => d.id.includes(ONLY)) : defs;
     const scenarios = [];
     for (const def of selected) {

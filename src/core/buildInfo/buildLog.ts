@@ -65,6 +65,9 @@ export interface BuildLogSummary {
 
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 
+/** The code of a tool-version recommendation (`CMake 4.2.1 or newer is recommended …`): no error of the project, a note on the environment. */
+export const TOOL_VERSION_CODE = 'tool-version';
+
 function sev(word: string): Severity {
     const w = word.toLowerCase();
     if (w.includes('error')) { return 'error'; }
@@ -113,6 +116,8 @@ export function parseBuildLog(text: string, file: string, stat?: { size: number;
     const armOldRe = /^"([^"]+)", line (\d+)(?: \(column (\d+)\))?:\s*(Error|Warning|Fatal error|Remark|Info):\s*(#[\w-]+:)?\s*(.*?)\s*$/;
     // armlink: Error: L6218E: Undefined symbol ...  /  Warning: L6329W: ... / Fatal error: L6002U:
     const armlinkRe = /^(?:.*?:\s*)?(Error|Warning|Fatal error):\s*(L\d{4}[A-Z]):\s*(.*?)\s*$/;
+    // armasm without a location: Warning: A1950W: The legacy armasm assembler is deprecated. …  (with one it is armOldRe's)
+    const armasmRe = /^(Error|Warning|Fatal error):\s*(A\d{4}[A-Z]):\s*(.*?)\s*$/;
     // GNU ld: file.o: in function `x': path:12: undefined reference to `y'   /   ld: region `FLASH' overflowed by 123 bytes
     const ldUndefRe = /^(?:\S*(?:ld|ld\.lld|ld\.bfd|collect2): )?(?:((?:[A-Za-z]:[\\/]|\/)[^:]*?|\S+?):(\d+):|(\S+?):\(\S+?\+0x[0-9a-fA-F]+\):)?\s*(undefined reference to .*|multiple definition of .*|cannot find .*|.*will not fit in region .*|region [`'].*?' overflowed by .*|.* exceeds available memory .*)$/;
     // A tool's own line: `armclang: warning: argument unused …` and `arm-none-eabi-gcc.exe: error: …` come from the
@@ -125,23 +130,37 @@ export function parseBuildLog(text: string, file: string, stat?: { size: number;
     // comes after its location and ` - `: `C:/x/Demo.csolution.yml:43:7 - error csolution: ...`, also without line and
     // column (`/.cbuild-pack.yml - error csolution: ...`). The file is absolute, POSIX or Windows, spaces included.
     const cbuildRe = /^(?:((?:[A-Za-z]:[\\/]|\/)[^:"]*?)(?::(\d+)(?::(\d+))?)?\s+-\s+)?(error|warning|info)\s+(csolution|cbuild|cpackget|cbuild2cmake|cbuildgen):\s*(.*?)\s*$/;
+    // A tool older than CMSIS-Toolbox recommends, printed by a build that succeeds (#140):
+    // `CMake 4.2.1 or newer is recommended for CMSIS-Toolbox. You are using CMake 3.31.12.`
+    const toolVersionRe = /^(\S(?:.*?\S)?) \d[\w.+-]* or newer is recommended for .+?\. You are using \1 \d[\w.+-]*\.?$/;
+    // The dependency-file options armclang ignores when it assembles differ only in their file: one warning per option.
+    const unusedArgumentRe = /^(argument unused during compilation: '-\w+) [^']+'$/;
     const ninjaFailedRe = /^FAILED:\s*(?:\[code=\d+\]\s*)?(.*?)\s*$/;
+    // ninja's own: `ninja: error: 'x.sds', needed by 'y.h', missing and no known rule to make it`, `ninja: error: loading 'build.ninja': …`.
+    const ninjaErrorRe = /^ninja: (error|warning): (.*?)\s*$/;
+    const ninjaMissingRe = /^'([^']+)', needed by '([^']+)', (missing and no known rule to make it)$/;
     const contextRe = /^\(\d+\/\d+\) Building context:\s*"?([^"]+)"?\s*$/;
     const compilerRe = /^(?:Using compiler:\s*(.+)|Using (\S+ V[\d.]+) compiler,.*)$/;
     const statusRe = /^(Build summary: .*|.*build (?:finished successfully|failed)!?|ninja: build stopped: .*|ninja: no work to do\.|.*Build completed successfully.*|.*Build failed.*|Finished: \d+ information, \d+ warning, \d+ error and \d+ fatal error messages\.)\s*$/i;
 
-    let pendingCMake: { d: Omit<Diagnostic, 'logLine' | 'count'>; logLine: number } | undefined;
+    // A CMake message continues on indented lines, also after a blank line: `Cannot find source file:`, a blank
+    // line, then the path (#144). It ends at the first line that is not indented. The list of extensions CMake
+    // tried after the path is not kept.
+    let pendingCMake: { d: Omit<Diagnostic, 'logLine' | 'count'>; logLine: number; closed?: boolean } | undefined;
 
     lines.forEach((raw, i) => {
         const line = raw.trimEnd();
         const n = i + 1;
         if (!line.trim()) {
-            if (pendingCMake) { push(pendingCMake.d, pendingCMake.logLine); pendingCMake = undefined; }
             return;
         }
         if (pendingCMake) {
             // Message text follows on the indented lines after `CMake Error at ...:`.
-            if (line.startsWith('  ')) { pendingCMake.d.message = `${pendingCMake.d.message} ${line.trim()}`.trim(); return; }
+            if (line.startsWith('  ')) {
+                if (/^\s*Tried extensions\b/.test(line)) { pendingCMake.closed = true; }
+                if (!pendingCMake.closed) { pendingCMake.d.message = `${pendingCMake.d.message} ${line.trim()}`.trim(); }
+                return;
+            }
             push(pendingCMake.d, pendingCMake.logLine); pendingCMake = undefined;
         }
         let m: RegExpMatchArray | null;
@@ -149,6 +168,14 @@ export function parseBuildLog(text: string, file: string, stat?: { size: number;
         if ((m = line.match(compilerRe))) { summary.compilerLine = (m[1] ?? m[2]).trim(); return; }
         if ((m = line.match(ninjaFailedRe))) { summary.failedSteps.push(shortPath(m[1].split(/\s+/)[0] ?? m[1])); return; }
         if ((m = line.match(statusRe))) { summary.status = m[1].trim(); return; }
+        if ((m = line.match(ninjaErrorRe))) {
+            const missing = m[2].match(ninjaMissingRe);
+            // The missing file is the location; the message keeps what needs it, short, so a clipped line still says why.
+            push(missing
+                ? { severity: sev(m[1]), file: missing[1], message: `${missing[3]} (needed by ${shortPath(missing[2])})`, tool: 'ninja' }
+                : { severity: sev(m[1]), message: m[2], tool: 'ninja' }, n);
+            return;
+        }
         if ((m = line.match(cmakeRe))) {
             pendingCMake = { d: { severity: sev(m[1]), file: m[2], line: m[3] ? Number(m[3]) : undefined, message: m[4], tool: 'cmake' }, logLine: n };
             return;
@@ -160,6 +187,14 @@ export function parseBuildLog(text: string, file: string, stat?: { size: number;
         }
         if ((m = line.match(armlinkRe))) {
             push({ severity: sev(m[1]), code: m[2], message: m[3], tool: 'linker' }, n);
+            return;
+        }
+        if ((m = line.match(armasmRe))) {
+            push({ severity: sev(m[1]), code: m[2], message: m[3], tool: 'compiler' }, n);
+            return;
+        }
+        if (toolVersionRe.test(line)) {
+            push({ severity: 'warning', code: TOOL_VERSION_CODE, message: line.trim(), tool: 'cbuild' }, n);
             return;
         }
         if ((m = line.match(armOldRe))) {
@@ -181,7 +216,7 @@ export function parseBuildLog(text: string, file: string, stat?: { size: number;
         if ((m = line.match(ldGenericRe))) {
             if (/ld returned \d+ exit status/.test(m[3])) { return; }
             const { code, message } = splitWarningFlag(m[3]);
-            push({ severity: sev(m[2]), code, message, tool: driverRe.test(m[1]) ? 'compiler' : 'linker' }, n);
+            push({ severity: sev(m[2]), code, message: message.replace(unusedArgumentRe, '$1 …\''), tool: driverRe.test(m[1]) ? 'compiler' : 'linker' }, n);
             return;
         }
     });

@@ -1,4 +1,4 @@
-# Knowledge tools (`knowledge`, experimental)
+# Knowledge tools (`knowledge`)
 
 Three tools over a knowledge index: how-to knowledge next to the *what* of
 the documentation tools. Procedures, rules, concepts, and the causes and
@@ -30,7 +30,8 @@ extension imports; `scripts/knowledge-index.ts` is its command line.
 The same release carries `SOURCES.md`, the attribution of the index's
 content (every source with repository and licence, the copyright lines and
 licence texts the MIT and BSD-3-Clause licences require, the NOTICE files of
-the Apache-2.0 sources, the issue repositories), which the lock names too
+the Apache-2.0 sources, the text of the LLVM exceptions for a source under
+`Apache-2.0 WITH LLVM-exception`, the issue repositories), which the lock names too
 (`sources`, `sourcesSha256`): the extension commits and ships the copy
 `resources/knowledge/SOURCES.md`, `knowledge:fetch` refreshes it with the
 index, `knowledge:check` and packaging hold it to the lock's hash, and
@@ -41,6 +42,43 @@ the CMSIS Solution extension names for the active target, which reach a
 pack a csolution names with `path:` outside the pack root
 (`KnowledgeHost.packFolders`, filled by `namedPackFolders` in
 `src/core/packDocs/targetDocs.ts`). A file found twice is opened once.
+
+## The workspace index, built by the extension
+
+A project keeps its own units as Markdown in `.cmsis/units/` of a workspace
+folder; the index is `.cmsis/knowledge.db` beside them, the file the
+knowledge tools already read for a workspace. The extension builds it, so
+that a project needs no Python tool.
+
+- **One format, two builders.** `src/core/knowledge/indexer.ts` writes what
+  `cmsis-knowledge build --workspace` (cmsis-developer-assistant-tools 0.2.0,
+  format 2, schema 1) writes: the same tables and rows for the units both
+  accept. The fixture `src/test/fixtures/knowledge/workspace` carries an index
+  the Python tool built, and a test compares the rows of both. The checks
+  follow the tool's; the extension's `symptom_regex` check is stricter, and
+  its messages about known ids name its own indexes. A change of the format is
+  made in the tool and here in one go.
+- **Nothing is scoped.** A workspace has no PDSC: no `scoped_to` edge and no
+  `info.pack`, so `packScopeOf` gives no scope and the units are offered to
+  every project their `applies_to` fits. The names of `applies_to` are
+  written in the form a project yields (`contextEntities`), unconfirmed,
+  unless the core index or a pack's index has the entity
+  (`KnowledgeHandler.knownIndexFiles`); those indexes also make their ids
+  valid relation targets. `runs` links a procedure to `tool:` nodes.
+- **The reader's checks, not a copy of them.** A `symptom_regex` is checked
+  with `compileSymptomPattern`, the grammar the reader matches with.
+- **Never half an index.** The new file is written next to the old one and
+  renamed over it; the window's open index set is closed first, since
+  Windows refuses to replace an open file. An index with errors is not
+  written, and the old one stays.
+- **Asked, not done.** `src/workspaceKnowledge.ts` checks each folder at
+  activation, when a folder is added and a moment after a unit changes
+  (`indexState`: missing, or older than the newest file or folder under
+  `.cmsis/units`, so a deleted unit counts). A missing or stale index gets one
+  notification that offers the build; *Not Now* and a failed build are not
+  asked again until a unit changes. The findings go to the Problems view by
+  unit file and line. The command **Build Workspace Knowledge Index** builds
+  on demand.
 
 - **Knowledge first.** A skill is loaded because its description matches
   the task; a knowledge unit is not. So after the tool rules, the instructions
@@ -85,6 +123,35 @@ pack a csolution names with `path:` outside the pack root
   with the file as body, referenced by their procedure. `knowledge_get` on a
   procedure lists them by the path its text uses, and returns one by its id
   (`KnowledgeIndex.assetsOf`). They are not in the search index.
+- **A read link is a pointer, not a statement.** A core index can hold
+  edges that no unit states: a model read them out of the text of a unit,
+  and the knowledge base stores them under relation names of their own
+  (`READ_RELATIONS` in `store.ts`: `details`, `builds_on`, `uses`, `about`,
+  `see_also`, `example`), each with its quote in the edge's `qual`. They
+  give a section of a manual, which states no relation, a way on to other
+  units and to the entities it is about; nobody reviewed them. So a read
+  link never acts like a stated relation. The search reads none of them: a
+  unit replaces the unit it `refines`, and the knowledge base measured that
+  `details` links under that name take hit@5 of its golden set from 0.94 to
+  0.70. And `neighbours()` sorts them after the stated relations, so that
+  where `knowledge_expand` and the browser cut a list, no stated relation
+  makes room for a read link. Among themselves they stand in the order of
+  their use to a reader, which is the order of `READ_RELATIONS`: the
+  general text that a unit details first, the entity that it only takes as
+  its example last. An index without read links (an older core index, a
+  pack's, the workspace's) gives the lines it gave before.
+- **The reply says what it leaves out.** A node can have hundreds of
+  relations, and `knowledge_expand` prints 40. The header of a cut list
+  names every relation of the node with its count (`relationCountsOf`), so
+  that the agent knows which `relation` narrows it, and says the order when
+  read links are among the lines. The quotes of a read link, which say why
+  it is there, are shown for one relation only: under every line of a
+  mixed list they would double the reply, and `neighbours()` reads them
+  only when asked. `knowledge_get` names the read links of a unit by their
+  counts, because the stated relations of the frontmatter are all that it
+  shows, and a section of a manual has none: nothing else would point from
+  it to `knowledge_expand`. The browser draws a read link dashed, in the
+  colour of the stated relation nearest to it.
 - **A pack's units stay with the pack.** A unit a pack ships is scoped to
   the pack by its `scoped_to` edge, and when its index was built without
   those edges, by the index it comes from: `packScopeOf` reads the pack from
@@ -171,6 +238,8 @@ nothing. The browser and the tools both use the mandatory knowledge index.
 | `src/core/knowledge/store.ts` | `KnowledgeReader`, `KnowledgeIndex` (one file: the SQL over `nodes`, `edges`, `nodes_fts`), `KnowledgeSet` (several, merged) |
 | `src/core/knowledge/symptomPattern.ts` | The restricted symptom grammar and bounded, non-backtracking matcher |
 | `src/core/knowledge/packIndexes.ts` | Where pack and workspace indexes are found (`PACK_INDEX`, `WORKSPACE_INDEX`), the folders of the active target's packs included (`packFolderIndexes`) |
+| `src/core/knowledge/indexer.ts` | The workspace index builder: `buildWorkspaceIndex`, `indexState`, the unit checks |
+| `src/workspaceKnowledge.ts` | When to ask for a build, the command, the Problems view |
 | `src/core/knowledge/search.ts` | `searchKnowledge`, `contextEntities`, `inScope`, `appliesIn`, `isIncomplete`, `knownMessages` |
 | `src/core/knowledge/projectFacts.ts` | The facts of the active target |
 | `src/knowledgeHandler.ts` | `handleKnowledgeSearch`, `handleKnowledgeGet`, `handleKnowledgeExpand`, the reply texts |
@@ -179,3 +248,4 @@ nothing. The browser and the tools both use the mandatory knowledge index.
 | `src/knowledgePanel.ts`, `src/knowledgePanelPage.ts` | The knowledge browser: messages and guards; the page's style and script |
 | `src/packDocsHost.ts` | The settings read per call (`knowledge.indexPath`, `knowledge.includeIncomplete`) and the host |
 | `src/test/knowledge.test.ts` | An index written in the test, the retrieval cases of the prototype, the handler and the dispatch; a pack built by `cmsis-knowledge` in `src/test/fixtures/knowledge/packs` |
+| `src/test/knowledgeIndexer.test.ts` | The workspace builder against the index `cmsis-knowledge` built in `src/test/fixtures/knowledge/workspace`, the state, the failures |

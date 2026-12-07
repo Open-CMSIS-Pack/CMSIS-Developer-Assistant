@@ -162,6 +162,11 @@
         "category": "CMSIS Developer Assistant"
       },
       {
+        "command": "cmsis-developer-assistant.buildUserKnowledgeIndex",
+        "title": "Build User Knowledge Index",
+        "category": "CMSIS Developer Assistant"
+      },
+      {
         "command": "cmsis-developer-assistant.copyRecentProblems",
         "title": "Copy Recent Problems",
         "category": "CMSIS Developer Assistant"
@@ -340,7 +345,7 @@
         "cmsis-developer-assistant.packDocs.inventoryRequests": {
           "type": "boolean",
           "default": false,
-          "description": "When fetch_doc cannot get a document the CMSIS view lists, write the reason into that document's error in CMSIS Solution's ~/.cmsis/docs.yml, so the view shows what the agent waits for. Only that one field of that one entry is changed, and cleared again when a later fetch succeeds."
+          "description": "When fetch_doc cannot get a document, write the reason into that document's error in CMSIS Solution's ~/.cmsis/docs.yml, so the CMSIS view shows what the agent waits for. A change applies to each request made after it, a request made again included; a line already written stays until its request ends or is made again."
         },
         "cmsis-developer-assistant.packDocs.documentService": {
           "type": "string",
@@ -353,7 +358,7 @@
             "Always the document service built into this extension."
           ],
           "default": "auto",
-          "description": "Who keeps the target's documents, their downloads, the documents you add (for you or the project, in .cmsis/docs.yml) and the agent's requests. The built-in service keeps them where CMSIS Solution does: the inventory ~/.cmsis/docs.yml and the copies under ~/.cmsis/docs/. The search index is always this extension's: beside each of those copies, and in its own storage for the PDFs of packs and workspaces."
+          "description": "Who keeps the target's documents, their downloads, the documents you add (for you or the project, in .cmsis/docs.yml) and the agent's requests. The built-in service keeps them where CMSIS Solution does: the inventory ~/.cmsis/docs.yml and the copies under ~/.cmsis/docs/. The search index is always this extension's and lies under ~/.cmsis/docs/ too: beside each of those copies, and in folders of its own there for the PDFs of packs and workspaces. This extension's own storage is only the fallback."
         },
         "cmsis-developer-assistant.packDocs.includeUnlisted": {
           "type": "boolean",
@@ -374,7 +379,7 @@
         "cmsis-developer-assistant.packDocs.userDocsDir": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The retired user documents folder (empty: `~/.cmsis-pack-docs/user`). The documentation tools no longer read it, and nothing moves or changes it: when it still holds PDFs, the extension says so once. Add the documents you still need to a target with **Add Document** or **Import Document for Current Target**, then delete the folder."
+          "markdownDescription": "The retired user documents folder (empty: `~/.cmsis-pack-docs/user`). The documentation tools no longer read it, and nothing moves or changes it: when it still holds PDFs, the extension says so once. Add the documents you still need to a target with **Add Document** or **Import Document for Current Target**. Delete the folder only when it holds nothing else you keep and every document you still need opens from a place outside it: a document added for the project is not copied."
         },
         "cmsis-developer-assistant.buildInfo.enabled": {
           "type": "boolean",
@@ -397,7 +402,7 @@
             "**/out/**/*.log",
             "**/build*.log"
           ],
-          "markdownDescription": "Workspace globs searched for build logs by `get_build_diagnostics` (newest first). After a failed build, `cmsis_action build` writes one into `out/cmsis-developer-assistant/build-diagnostic.log`."
+          "markdownDescription": "Workspace globs searched for build logs by `get_build_diagnostics` (newest first). `cmsis_action build` writes cbuild's output into `out/cmsis-developer-assistant/build-<target>.log` beside the csolution when CMSIS Solution hands it out; otherwise, after a failed build, its diagnostic re-run writes `build-diagnostic.log` there."
         },
         "cmsis-developer-assistant.sourceBrowsing.enabled": {
           "type": "boolean",

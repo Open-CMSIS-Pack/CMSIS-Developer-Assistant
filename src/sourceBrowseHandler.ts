@@ -39,7 +39,7 @@ import type { PackDocsLog } from './core/packDocs/host';
 import { settleWithin } from './core/solutionApi';
 import { LanguageClientLike, acquireClangdClient, isRunning } from './core/sourceBrowse/clangdApi';
 import { CompileDatabase, compileCommandsDirOf, contextNameOf, indexCoverage, readCompileDatabase, substituteVariables } from './core/sourceBrowse/context';
-import { canonicalPath } from './core/sourceBrowse/filePaths';
+import { canonicalPath, mayProbe, networkShareOf } from './core/sourceBrowse/filePaths';
 import type { SourceBrowseHost } from './core/sourceBrowse/host';
 import { isCallable, isRecord } from './core/sourceBrowse/hoverText';
 import { LspError, OpenedDocument, ServerInfo, SourceIndex } from './core/sourceBrowse/protocol';
@@ -55,7 +55,7 @@ import { PACK_ROOT_VARIABLE, PathRoots, displayPath, findNear, occurrences, pars
 import {
     Lookup, RankedHits, ResolvedSymbol, describeAt, isSymbolNamed, outlineOf, placeInFile, placeOfHit, placeOfUseSite, rankHits, searchUseSites,
 } from './core/sourceBrowse/symbolQuery';
-import { ToolError, ToolText } from './core/toolResult';
+import { Refusal, ToolError, ToolText } from './core/toolResult';
 import { runTool } from './core/toolRun';
 import { secondsText } from './core/windowHealth';
 
@@ -119,6 +119,8 @@ interface Session {
     /** True while clangd has not written a shard for every unit: it is still building the index. */
     building: boolean;
     deadline: number;
+    /** The places the project already uses: every workspace folder, the pack root, the units under both spellings. */
+    places: string[];
 }
 
 /** A trimmed string argument; undefined when it is empty or no string. */
@@ -182,7 +184,7 @@ class ClientIndex implements SourceIndex {
     async open(file: string): Promise<OpenedDocument> {
         const document = await this.host.openDocument(file);
         if (!C_FAMILY.has(document.languageId)) {
-            throw new ToolError('INVALID_ARGUMENT',
+            throw new Refusal('INVALID_ARGUMENT',
                 `${file} is no C or C++ document for VS Code (language '${document.languageId}'), so clangd does not serve it.`,
                 'A symbol of an assembler file is not in the source index: lookup_symbol reads it from the image.');
         }
@@ -219,7 +221,7 @@ export class SourceBrowseHandler {
             const { lookup, roots } = session;
             let body: string;
             if (given !== undefined) {
-                const file = this.fileArgument(given, roots);
+                const file = this.fileArgument(given, session);
                 const shown = displayPath(file, roots);
                 if (line === undefined && name === undefined) {
                     body = renderOutline(shown, await outlineOf(lookup, file), limit);
@@ -266,12 +268,29 @@ export class SourceBrowseHandler {
         return fitBudget(`${renderIndexState(state, session.roots)}\n\n${body}`, maxChars);
     }
 
+    /**
+     * Refuses a path on a network share the project does not use, before
+     * anything looks at it: on Windows even a check that it exists contacts
+     * the server, and may send the user's credentials (`mayProbe`).
+     */
+    private refuseForeignShare(file: string, session: Session, what: string): void {
+        if (!mayProbe(file, session.places)) {
+            throw new ToolError('INVALID_ARGUMENT',
+                `${what} lies on the network share ${networkShareOf(file)}, which holds neither the first workspace folder, the pack root nor a unit of the compile database: it is not opened.`,
+                'Pass a file of the project; a file of another share is read only when the user opens a folder there.');
+        }
+    }
+
     /** The absolute, existing file a path argument names. */
-    private fileArgument(given: string, roots: PathRoots): string {
+    private fileArgument(given: string, session: Session): string {
+        const { roots } = session;
         const file = resolvePath(given, roots);
+        if (file !== undefined) {
+            this.refuseForeignShare(file, session, `fileFullPath '${given}'`);
+        }
         if (file === undefined || !fs.existsSync(file)) {
-            throw new ToolError('INVALID_ARGUMENT', `fileFullPath '${given}' is not a file${file !== undefined && file !== given ? ` (${file})` : ''}.`,
-                `Pass an absolute path, a path relative to the solution folder, or ${PACK_ROOT_VARIABLE}/… as the replies write it.`);
+            throw new Refusal('INVALID_ARGUMENT', `fileFullPath '${given}' is not a file${file !== undefined && file !== given ? ` (${file})` : ''}.`,
+                `Pass an absolute path, a path relative to the first workspace folder, or ${PACK_ROOT_VARIABLE}/… as the replies write it.`);
         }
         return canonicalPath(file);
     }
@@ -289,7 +308,7 @@ export class SourceBrowseHandler {
                 return candidate;
             }
         }
-        throw new ToolError('TOOL_DISABLED',
+        throw new Refusal('TOOL_DISABLED',
             `${what} not attempted: clangd is not pointed at a compile database (no --compile-commands-dir in the setting clangd.arguments, `
             + 'and no compile_commands.json in the workspace folder).',
             'CMSIS Solution writes the setting for a loaded solution when cmsis-csolution.generateClangSetup is on (the default). '
@@ -301,18 +320,22 @@ export class SourceBrowseHandler {
     private databaseOf(what: string, folder: string, roots: PathRoots): CompileDatabase {
         const file = path.join(folder, 'compile_commands.json');
         let key: string | undefined;
+        let absent = false;
         try {
             const stat = fs.statSync(file);
             key = `${file}:${stat.size}:${stat.mtimeMs}`;
-        } catch {
+        } catch (caught) {
             key = undefined;
+            const code = (caught as { code?: unknown } | null)?.code;
+            absent = code === 'ENOENT' || code === 'ENOTDIR';
         }
         if (key !== undefined && this.database?.key === key) {
             return this.database.value;
         }
         const value = key === undefined ? undefined : readCompileDatabase(folder);
         if (key === undefined || value === undefined) {
-            throw new ToolError('TOOL_DISABLED',
+            // Only a file that is not there is a routine state; one that is there and cannot be read or parsed is an error.
+            throw new (absent ? Refusal : ToolError)('TOOL_DISABLED',
                 `${what} not attempted: the folder clangd is pointed at, ${displayPath(folder, roots)}, has no compile_commands.json.`,
                 'cbuild writes it without a build (the setup CMSIS Solution runs for a loaded solution) and with every build: '
                 + 'cmsis_action {action:\'convert\'} shows why the setup failed, cmsis_action {action:\'build\'} writes it too. '
@@ -326,7 +349,8 @@ export class SourceBrowseHandler {
     private async connect(what: string, deadline: number, log: PackDocsLog): Promise<Session> {
         const folders = this.host.workspaceFolders();
         if (folders.length === 0) {
-            throw noWorkspaceRefusal(what);
+            const refused = noWorkspaceRefusal(what);
+            throw new Refusal(refused.code, refused.message, refused.hint, refused.data);
         }
         const solution = canonicalPath(folders[0]);
         const packRoot = await this.host.packRoot().catch(() => undefined);
@@ -336,10 +360,11 @@ export class SourceBrowseHandler {
         const settings = this.host.clangdSettings();
         const client = await acquireClangdClient(this.host.clangdExtension(), settings, what, this.host.clock, deadline);
         const index = new ClientIndex(client, this.host);
-        const lookup = new Lookup(index, this.host.clock, deadline, (file) => this.host.readText(file), canonicalPath);
+        const lookup = new Lookup(index, this.host.clock, deadline, (file, maxChars) => this.host.readText(file, maxChars), canonicalPath);
 
         const sources = database.units.filter((unit) => SOURCE_UNIT.test(unit));
-        const own = sources.filter((unit) => canonicalPath(unit).startsWith(solution + path.sep));
+        const canonicalSources = sources.map(canonicalPath);
+        const own = sources.filter((unit, at) => canonicalSources[at].startsWith(solution + path.sep));
         const units = [...own, ...sources.filter((unit) => !own.includes(unit))];
         const youngSince = await this.prime(lookup, client, folder, units, log);
         let coverage = indexCoverage(database);
@@ -354,7 +379,8 @@ export class SourceBrowseHandler {
         }
         const building = coverage === undefined || coverage.indexed < coverage.total;
         const young = this.host.clock.now() - youngSince < YOUNG_MS;
-        return { client, lookup, roots, database, state, units, young, building, deadline };
+        const places = [...folders, solution, ...(roots.packRoot === undefined ? [] : [roots.packRoot]), ...database.units, ...canonicalSources];
+        return { client, lookup, roots, database, state, units, young, building, deadline, places };
     }
 
     /**
@@ -430,7 +456,9 @@ export class SourceBrowseHandler {
         const { lookup, roots } = session;
         if (ranked.exact.length === 1) {
             const hit = ranked.exact[0];
-            return describeAt(lookup, placeOfHit(lookup, hit), hit);
+            const resolved = await describeAt(lookup, placeOfHit(lookup, hit), hit);
+            // A stale place of the index holds another symbol now: the search for a use goes on, as for a name the index lacks.
+            return resolved === undefined || isSymbolNamed(resolved, ranked.caseInsensitive ? hit.name : name) ? resolved : undefined;
         }
         if (ranked.exact.length > 1) {
             return renderCandidates(name, ranked.exact.map((hit) => ({ hit, place: placeOfHit(lookup, hit) })), roots, limit, ranked.caseInsensitive);
@@ -460,8 +488,17 @@ export class SourceBrowseHandler {
         }
         // A macro, a local, or a symbol the index does not have: any place that uses the name leads to it.
         // For a qualified name the place has to be the symbol of that scope, where clangd names one.
+        const client = this.currentClient();
         for (const site of await searchUseSites(lookup, session.units, name)) {
-            const symbol = await describeAt(lookup, site).catch(() => undefined);
+            // Only clangd's own refusal at that place means nothing is there; a lost connection, a restart
+            // and a timeout go to run(), which asks the new client once or answers as for any call.
+            const symbol = await describeAt(lookup, site).catch((caught: unknown) => {
+                const restarted = client !== undefined && (!isRunning(client) || this.currentClient() !== client);
+                if (caught instanceof LspError && !restarted) {
+                    return undefined;
+                }
+                throw caught;
+            });
             if (symbol !== undefined && isSymbolNamed(symbol, name)) {
                 symbol.foundBy = `from its use at ${displayPath(site.file, roots)}:${site.position.line + 1} (not in the index by name)`;
                 return symbol;
@@ -484,6 +521,7 @@ export class SourceBrowseHandler {
         if (id === undefined) {
             return this.byName(session, given, limit);
         }
+        this.refuseForeignShare(id.file, session, `The id ${given}`);
         if (fs.existsSync(id.file)) {
             const file = canonicalPath(id.file);
             const lines = (await lookup.document(file)).text.split(/\r?\n/);

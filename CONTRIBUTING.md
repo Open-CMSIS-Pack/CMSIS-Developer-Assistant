@@ -47,11 +47,13 @@ code --install-extension cmsis-developer-assistant-<platform>-<version>.vsix --f
 
 ### Tests
 
-Build the extension first: the VS Code test host loads `dist/extension.js`.
 `npm test` compiles the test sources and runs the source linter before the tests.
+It needs no bundle in `dist/`: the run leaves out CMSIS Solution, the extension's
+dependency, so VS Code does not activate the extension and the suites call the
+compiled modules directly. `test/transport/config-scenarios.js` checks the
+activation.
 
 ```sh
-npm run build
 npm test                                              # VS Code integration tests
 npm run test:transport                                # session lifecycle + two-window routing, over real sockets
 node test/transport/packaged-vsix.js <built.vsix>        # verify a packaged VSIX
@@ -79,8 +81,12 @@ the Electron harness will not start:
   --require test/transport/vscode-stub.js out/src/test/*.test.js
 ```
 
-Six suites need more of VS Code than the stub offers (`Disposable.from`,
-`LogLevel`, `Uri.joinPath`) and fail in this run; `npm test` runs them.
+Eight test files fail in this run; `npm test` runs them. Six need more of
+VS Code than the stub offers (`Disposable` and `Disposable.from`,
+`LogLevel`, `DiagnosticSeverity`, `Uri.joinPath`, a workspace folder):
+`debugConfigurationManager`, `debuggingHandler`, `logger`,
+`toolchainPackRoot`, `windowCoordinator` and `windowProblems`. In
+`flashController` and `routing`, tests exceed mocha's 2 s limit.
 
 ### Mutation testing
 

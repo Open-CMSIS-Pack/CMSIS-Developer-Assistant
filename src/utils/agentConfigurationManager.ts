@@ -96,8 +96,13 @@ export const LEGACY_SERVER_KEY = 'cmsis-debugmcp';
 /** Fields every supported agent has. `name` is the same as `id`. */
 export interface BaseAgentInfo { id: string; name: string; displayName: string; configPath: string; configFormat: 'json' | 'toml' }
 
-/** An agent whose servers are an object under `mcpServerFieldName` of a JSON file (Kilo Code's may hold comments). */
-export interface JsonAgentInfo extends BaseAgentInfo { configFormat: 'json'; mcpServerFieldName: string }
+/**
+ * An agent whose servers are an object under `mcpServerFieldName` of a JSON
+ * file. `readsComments` false: the agent's reader is shown to be strict JSON
+ * (Roo Code, Cline), so its file is read and written only when it is strict
+ * JSON; every other agent's file is read as JSON with comments.
+ */
+export interface JsonAgentInfo extends BaseAgentInfo { configFormat: 'json'; mcpServerFieldName: string; readsComments?: boolean }
 
 /** Codex: one `[mcp_servers.<key>]` table per server in a TOML file. */
 export interface TomlAgentInfo extends BaseAgentInfo { configFormat: 'toml' }
@@ -220,23 +225,23 @@ function supportedAgents(): AgentInfo[] {
     const homeRoot = os.homedir();
     const appData = applicationDataDir(homeRoot);
     const vsCodeStorage = below(appData, 'Code/User/globalStorage');
-    const viaJson = (id: string, displayName: string, configPath: string, mcpServerFieldName = 'mcpServers'): JsonAgentInfo =>
-        ({ id, name: id, displayName, configPath, configFormat: 'json', mcpServerFieldName });
+    const viaJson = (id: string, displayName: string, configPath: string, mcpServerFieldName = 'mcpServers', readsComments = true): JsonAgentInfo =>
+        ({ id, name: id, displayName, configPath, configFormat: 'json', mcpServerFieldName, readsComments });
     const codex: TomlAgentInfo = {
         id: 'codex', name: 'codex', displayName: 'Codex', configFormat: 'toml',
         configPath: path.join(process.env.CODEX_HOME || below(homeRoot, '.codex'), 'config.toml'),
     };
     return [
-        viaJson('roo', 'Roo Code', below(vsCodeStorage, 'rooveterinaryinc.roo-cline/settings/mcp_settings.json')),
+        viaJson('roo', 'Roo Code', below(vsCodeStorage, 'rooveterinaryinc.roo-cline/settings/mcp_settings.json'), 'mcpServers', false),
         viaJson('antigravity', 'Antigravity', below(homeRoot, '.gemini/antigravity/mcp_config.json')),
         // `$GEMINI_CLI_HOME` stands for the home directory (https://geminicli.com/docs/reference/configuration).
-        viaJson('gemini-cli', 'Gemini CLI', below(process.env.GEMINI_CLI_HOME || homeRoot, '.gemini/settings.json')),
-        viaJson('cline', 'Cline', below(vsCodeStorage, 'saoudrizwan.claude-dev/settings/cline_mcp_settings.json')),
+        viaJson('gemini-cli', 'Gemini CLI', below(process.env.GEMINI_CLI_HOME || homeRoot, '.gemini/settings.json'), 'mcpServers', true),
+        viaJson('cline', 'Cline', below(vsCodeStorage, 'saoudrizwan.claude-dev/settings/cline_mcp_settings.json'), 'mcpServers', false),
         viaJson('copilot-cli', 'GitHub Copilot CLI', path.join(process.env.COPILOT_HOME || below(homeRoot, '.copilot'), 'mcp-config.json')),
         viaJson('cursor', 'Cursor', below(homeRoot, '.cursor/mcp.json')),
         codex,
         viaJson('kimi-code', 'Kimi Code', path.join(process.env.KIMI_CODE_HOME || below(homeRoot, '.kimi-code'), 'mcp.json')),
-        viaJson('kilo', 'Kilo Code', kiloConfigPath(homeRoot), 'mcp'),
+        viaJson('kilo', 'Kilo Code', kiloConfigPath(homeRoot), 'mcp', true),
         viaJson('claude-code', 'Claude Code', path.join(homeRoot, '.claude.json')),
         viaJson('claude-desktop', 'Claude Desktop', below(appData, 'Claude/claude_desktop_config.json')),
     ];
@@ -394,14 +399,15 @@ function codexUrlIsSse(toml: string): boolean {
 
 /**
  * Whether an agent's configuration text registers this server under the
- * current key; the legacy key alone does not count. JSON is parsed
- * strictly, so comments or an empty file read as "no". Never throws.
+ * current key; the legacy key alone does not count. JSON with comments is
+ * read unless the agent's reader is strict (`readsComments` false), whose
+ * commented file reads as "no", as an empty file does. Never throws.
  */
 export function agentConfigHasServer(agent: AgentInfo, content: string): boolean {
     if (agent.configFormat !== 'json') {
         return content.split(LINE_BREAK).some((line) => SERVER_TABLE.test(line));
     }
-    const tree = parseJsonObject(content)?.config;
+    const tree = parseJsonObject(content, agent.readsComments !== false)?.config;
     if (!tree) {
         return false;
     }
@@ -426,13 +432,17 @@ interface EntryMigration {
  * Bring one servers object up to date, in place. The pre-rename key moves to
  * ours (an entry already under ours wins). An entry on the SSE transport, on
  * another transport than `wanted`, or at another endpoint is replaced by a
- * copy of `wanted` that keeps only its `autoApprove` list. An entry that is
+ * copy of `wanted` that keeps only its `autoApprove` list; when the endpoint
+ * moved and nothing else happened (`movedOnly()`; no rename, no duplicate
+ * removed in the same pass), it also keeps a boolean `disabled` or `enabled`
+ * that `wanted` has a field for, so a server switched off stays off. An entry that is
  * current but lacks the `toolTimeoutMs` of `wanted` gets it, and keeps the
  * rest: without it, Kimi Code ends every call after 60 s. Other entries for
  * this server next to ours are removed (`dropDuplicates`). Recomputed from
  * the parsed file on every attempt, so it has no effect outside `servers`.
+ * Exported for its tests.
  */
-function migrateServers(servers: unknown, wanted: MCPServerConfig): EntryMigration {
+export function migrateServers(servers: unknown, wanted: MCPServerConfig): EntryMigration {
     const table = servers as Record<string, unknown> | null | undefined;
     let renamed = false;
     if (table && table[LEGACY_SERVER_KEY]) {
@@ -449,8 +459,10 @@ function migrateServers(servers: unknown, wanted: MCPServerConfig): EntryMigrati
     const duplicates = dropDuplicates(table, wanted);
     const onSse = present.type === 'sse' || present.transport === 'sse' || (typeof present.url === 'string' && present.url.endsWith('/sse'));
     const otherTransport = wanted.type !== undefined && present.type !== undefined && wanted.type !== present.type;
-    const movedUrl = (typeof present.url === 'string' && wanted.url !== undefined && present.url !== wanted.url)
-        || (typeof present.httpUrl === 'string' && wanted.httpUrl !== undefined && present.httpUrl !== wanted.httpUrl);
+    // Gemini CLI takes the endpoint as `httpUrl` or as `url`: compare it whichever field holds it.
+    const movedUrl = (typeof present.url === 'string' || typeof present.httpUrl === 'string')
+        && (wanted.url !== undefined || wanted.httpUrl !== undefined)
+        && entryUrl(present as Record<string, unknown>) !== entryUrl(wanted as Record<string, unknown>);
     const movedArgs = Array.isArray(present.args) && wanted.args !== undefined
         && JSON.stringify(present.args) !== JSON.stringify(wanted.args);
     const replace = onSse || otherTransport || movedUrl || movedArgs;
@@ -458,6 +470,15 @@ function migrateServers(servers: unknown, wanted: MCPServerConfig): EntryMigrati
         const fresh: MCPServerConfig = { ...wanted };
         if (Array.isArray(present.autoApprove)) {
             fresh.autoApprove = present.autoApprove;
+        }
+        // Moved only: the server the user switched off in the agent stays off.
+        if (!onSse && !otherTransport && !renamed && duplicates.length === 0 && movedOnly(table, present, wanted)) {
+            if (wanted.disabled !== undefined && typeof present.disabled === 'boolean') {
+                fresh.disabled = present.disabled;
+            }
+            if (wanted.enabled !== undefined && typeof present.enabled === 'boolean') {
+                fresh.enabled = present.enabled;
+            }
         }
         table[SERVER_KEY] = fresh;
     }
@@ -471,6 +492,74 @@ function migrateServers(servers: unknown, wanted: MCPServerConfig): EntryMigrati
         reported: onSse || otherTransport || renamed || noToolTimeout || deduplicated,
         duplicates,
     };
+}
+
+/**
+ * True when `present` differs from `wanted` in its endpoint only, so that its
+ * `disabled` or `enabled` may be kept: it names the transport of `wanted` in
+ * `type` (an entry without it may be SSE by an agent's default), carries no
+ * other `transportType` (Cline's older selector), is at a parseable URL that
+ * is not the retired `/sse` route and names a loopback host, and no other
+ * entry of the table names a loopback host at that old port in any string
+ * of any field (`url`, `serverUrl`, a `command` array or string, an `args`
+ * flag, in any letter case): such an entry is a connection the user had,
+ * and our entry is then switched on as before, so that one working entry
+ * stays.
+ */
+function movedOnly(table: Record<string, unknown>, present: MCPServerConfig, wanted: MCPServerConfig): boolean {
+    const own = present as Record<string, unknown>;
+    if (wanted.type !== undefined && present.type !== wanted.type) {
+        return false;
+    }
+    if (own.transportType !== undefined && own.transportType !== wanted.type) {
+        return false;
+    }
+    const url = entryUrl(own);
+    let route: string;
+    try {
+        route = new URL(url ?? '').pathname.replace(/\/+$/, '');
+    } catch {
+        return false;
+    }
+    if (route === '/sse') {
+        return false;
+    }
+    const oldPort = loopbackPort(url ?? '');
+    if (oldPort === undefined) {
+        return false;
+    }
+    // A loopback host at the old port; a default port may also be left out.
+    const host = '(?:localhost|127(?:\\.\\d{1,3}){3}|\\[?::1\\]?|0\\.0\\.0\\.0)';
+    const portless = oldPort === '80' || oldPort === '443' ? `|${host}(?![:\\d])` : '';
+    const namesOldEndpoint = new RegExp(`${host}:${oldPort}(?!\\d)${portless}`, 'i');
+    return !Object.keys(table).some((key) => key !== SERVER_KEY
+        && stringsIn(table[key]).some((text) => namesOldEndpoint.test(text)));
+}
+
+/** The port of a URL on a loopback host (`localhost`, 127.x.x.x, `[::1]`, 0.0.0.0); undefined for any other or unparseable URL. */
+function loopbackPort(url: string): string | undefined {
+    let parsed: URL;
+    try {
+        parsed = new URL(url);
+    } catch {
+        return undefined;
+    }
+    const loopback = LOOPBACK_HOSTS.has(parsed.hostname) || /^127(\.\d{1,3}){3}$/.test(parsed.hostname) || parsed.hostname === '0.0.0.0';
+    if (!loopback || !/^https?:$/.test(parsed.protocol)) {
+        return undefined;
+    }
+    return parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+}
+
+/** Every string in a JSON value, at any depth of arrays and objects. */
+function stringsIn(value: unknown): string[] {
+    if (typeof value === 'string') {
+        return [value];
+    }
+    if (Array.isArray(value)) {
+        return value.flatMap(stringsIn);
+    }
+    return isJsonObject(value) ? Object.values(value).flatMap(stringsIn) : [];
 }
 
 /** A JSON object, not an array or null. */
@@ -581,7 +670,7 @@ async function moveCursorEntry(cursor: JsonAgentInfo, oldPath: string, entry: MC
         const added = await rewriteJsonFile(cursor.configPath, (config) => {
             const present = config[field];
             return isJsonObject(present) && present[SERVER_KEY] ? false : placeEntry(config, field, entry);
-        });
+        }, { allowComments: cursor.readsComments !== false });
         if (added === 'unparseable') {
             logger.warn(`Left the Cursor entry in ${oldPath}: ${cursor.configPath} is not a JSON object`);
             return false;
@@ -613,7 +702,7 @@ async function migrateJsonAgent(agent: JsonAgentInfo, wanted: MCPServerConfig): 
     const outcome = await rewriteJsonFile(agent.configPath, (tree) => {
         step = migrateServers(tree[agent.mcpServerFieldName], wanted);
         return step.changed;
-    });
+    }, { allowComments: agent.readsComments !== false });
     const written = outcome === 'written';
     return { reported: written && step.reported, duplicates: written ? step.duplicates : [] };
 }
@@ -897,7 +986,7 @@ export class AgentConfigurationManager {
                     placeEntry(tree, field, entry);
                     duplicates = dropDuplicates(tree[field] as Record<string, unknown>, entry);
                     return true;
-                }) === 'unparseable') {
+                }, { allowComments: agent.readsComments !== false }) === 'unparseable') {
                     logger.warn(`Left ${file} alone: it is not a JSON object`);
                     void notifyError(
                         `Cannot configure ${agent.displayName}: ${file} exists but is not valid JSON. Please fix or remove the file and try again.`);

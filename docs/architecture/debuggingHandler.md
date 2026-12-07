@@ -252,9 +252,9 @@ or a stop (#127). What the window does instead (`src/handler/pendingStarts.ts`):
   still to start may take a start over, the status shows that one instead.
 - The window's next start on such a port takes it over (`startsToTakeOver()`,
   `acquire` with `takeOver`): once every port of the start has passed the
-  check, with no moment in which another window could have it, and after
-  asking VS Code to cancel what it still prepares of a launch taken over, so
-  that the old one does not come up beside the new one. The reservation still
+  check, with no moment in which another window could have it; then it asks
+  VS Code to cancel what it still prepares of a launch taken over, which is
+  best effort (see the executor), so the old one can still come up beside the new one. The reservation still
   covers the earlier start: when the new start is over, the port goes back to
   it, as the reservation it was (its batch, its age, its handle), so its
   other ports still end with it. An earlier start that reported its end
@@ -597,7 +597,10 @@ window's CMSIS job tracker (next section):
   extension activates by itself only a csolution directly in the opened
   folder, or the `activeSolution` of its `.vscode/cmsis.json`, so a deeper
   one is named there first (`rememberActiveSolution()`, the extension's own
-  format, `applyActiveSolution()` in `src/core/cmsisTarget.ts`). What the
+  format, `applyActiveSolution()` in `src/core/cmsisTarget.ts`); a
+  `.vscode` or `cmsis.json` that is a link leading out of the project, or
+  one that does not resolve, is not written through, and the reply says the solution could not be named
+  (not on Windows). What the
   extension remembers from an earlier opening of the folder still wins;
   the reply says to repeat the call in the new window then, which activates
   through `activateHere()`. A folder path is opened as given.
@@ -633,8 +636,7 @@ window's CMSIS job tracker (next section):
   without it is refused with the update hint, and the hidden `installPack`
   command of 1.72.0 is not used. So the call checks what it can first:
   `Vendor::Name@version` with the version required, the extension installed,
-  and `installPacks` offered once the extension is activated (a window
-  without a csolution has not activated it). The licence gate reads the `<license>`
+  and `installPacks` offered once the extension is activated. The licence gate reads the `<license>`
   of the pack's PDSC in the pack root's `.Web/` and asks the user in a modal
   before anything is installed; without that PDSC it installs and says that
   the licence was not checked. After the install the folder is checked, a
@@ -733,7 +735,9 @@ starts in an empty VS Code, so the refusal says which part is missing
 (`whyNoSolution()`, texts in `src/core/bootstrapState.ts`): no folder open is
 `NO_WORKSPACE`; the CMSIS Solution extension not installed, no csolution file
 in the workspace, or a file the extension has not loaded are
-`CMSIS_NO_SOLUTION`, each with its own next step. `flash` answers
+`CMSIS_NO_SOLUTION`, each with its own next step; an extension too old to
+be asked, or one whose API version 3 lacks `getSolutionFile`, is
+`TOOL_DISABLED` with the hint to update. `flash` answers
 `NO_WORKSPACE` likewise, and `get_session_status` adds the same finding as
 lines while no session runs in a window without a folder. The steps from
 there are the `bootstrap` topic of the agent guide and the knowledge
@@ -767,7 +771,13 @@ that list does; missing and null names retain their unnamed place.
 the argument, else the one of the CMSIS Solution extension's active target
 when that file exists (`HandlerHost.activeCbuildRunFile`, the extension's
 `getCbuildRunFile`, asked only while the extension is active), else
-`cmsis.cbuildRunFile` from `launch.json`, else the only match under `out/` —
+`cmsis.cbuildRunFile` from `launch.json`, else the only match under `out/`;
+a file of the last two kinds is programmed as well, and the reply names it and
+where it came from, since no one named it for the active target (a CMSIS
+Solution without API version 3 names none), unless CMSIS Solution names an
+active target whose type differs from the file's `target-type`, which is
+refused; that question runs beside the pyOCD lookup and an answer that has
+not come by its end is not waited for —
 refuses while a session or a CMSIS task holds the probe, marks the probe as
 its own before the first lookup (`beginFlash()`: a second `flash` is refused
 whenever it comes, also while the file and pyOCD are still looked up),
@@ -807,15 +817,16 @@ CMSIS Solution publishes a versioned API (`exports.getApi(n)`, the types of
 `@arm-software/vscode-cmsis-csolution`). Version 2 is the catalog: it merges
 Arm's web catalog with the installed packs, so it knows a board's examples
 before any of its packs is installed, which `csolution list examples` does
-not. Version 3, on CMSIS Solution's `main` after 1.72.0 and marked "in
-development" there, keeps version 2 and adds what this extension used to
-reach through hidden commands or rebuild from files: the getters of the
+not. Version 3, released with CMSIS Solution 1.74.0 and marked "in
+development" in its API documentation, keeps version 2 and adds what this
+extension used to reach through hidden commands or rebuild from files: the getters of the
 loaded solution, the target switch, a conversion without a build, the tools
 environment, the registered toolchains, the debug-adapter catalog, the pack
 lists and their installation. `handleCmsisQuery` serves both: `what` is
 `boards`, `devices` or `examples` (`src/core/catalogQuery.ts`), or `packs`,
 `toolchains`, `debuggers` or `environment` (`src/core/solutionQuery.ts`);
-`QUERY_KINDS` is the union.
+`QUERY_KINDS` is the union, and the packs of a context, the toolchains and
+the environment are the answering window's.
 
 Three pure modules carry it. `src/core/solutionApi.ts` holds the part of the
 API this extension calls, as types of its own, and `acquireSolutionApi()`,
@@ -1045,7 +1056,9 @@ A clean that exited 0 has a check of its own, since exit 0 proves nothing
 there either: when its task starts, before cbuild gets to work,
 `BuildDiagnosisRunner.onStarted` notes which images of the active target
 exist; at its end, `checkClean` names those it removed (`cleaned`), or the
-one still there (`unverified`). A failed clean is never re-run.
+one still there (`unverified`). When the images at the start are not known,
+only cbuild's own exit code confirms the clean; otherwise it is
+`unverified`. A failed clean is never re-run.
 
 None of this is needed where CMSIS Solution captures the result of its build
 tasks (#140). A CMSIS Solution with `getBuildResult` in its API version 3
@@ -1071,7 +1084,7 @@ after it (a result or a place that came late): it then names no log, and
 its lines still come from its output. The solution's `out/` folder holds
 the logs of every target, so the build-artefact tools take the captured log
 of the target they resolved (`isResultLogOf`), never a newer one of another
-target. A result no job takes (a second build beside a job's own) is let
+target, nor one under the folder of another solution. A result no job takes (a second build beside a job's own) is let
 go by a timer a minute after it settled. No image is looked at and cbuild is never run a second time, which is
 what interfered with CMSIS Solution's own setup task. The job itself still
 settles from the task's end event: the captured result settles with it. A
@@ -1162,7 +1175,7 @@ it with the CMSIS Run the tracker sees start (`onDidStartExecution`) by the
 command line (`commandLineMatches()`), within 5 s either way, since the
 command can start before or after the task does. A command no Run claims in
 that time is let go, and what it printed is dropped, never shown. The
-output of the last four Runs is kept, each within its last 64 kB, in memory
+output of the last four Runs is kept, each within its last 64 K characters, in memory
 only (`TerminalOutput` in `src/core/runOutput.ts`, which also turns terminal
 data into the lines a reader sees). The last data arrives a few
 milliseconds after the task process end that settles a job, so a reply
@@ -1178,8 +1191,8 @@ the latest Run's last 20 lines, so far or to its end, and how a Run that
 the job counted as running ended since. Truncation is named; without a
 captured terminal the text says where the output is. Neither the FVP model
 nor an `ended` Run is sent to probe troubleshooting: the model's failure
-hint says that no probe or GDB port is involved. The terminals of Load,
-Erase and builds are not read (#69).
+hint says that no probe or GDB port is involved. The output of Load,
+Erase and builds is not reported (#69).
 
 ## The problem journal
 
@@ -1320,7 +1333,7 @@ by #56.
 | `src/core/solutionApi.ts`, `src/core/catalogQuery.ts`, `src/core/solutionQuery.ts` | CMSIS Solution's API version 3 as far as it is used, `acquireSolutionApi()`, `peekSolutionApi()`, `v3Method()`, the line for an extension that is too old, the lookups by id, `catalogErrorsOf()`; `cmsis_query`'s catalog kinds, filters, caps, texts and data; the kinds version 3 added (`packs`, `toolchains`, `debuggers`, `environment`); the note for web examples alike that CMSIS Solution names no pack for |
 | `src/handler/createSolution.ts` | `cmsis_action create_solution`: the folder, the window check, the lookups, `createNewSolution`, the text of what follows |
 | `src/core/bootstrapState.ts`, `src/utils/solutionFiles.ts` | The refusals and status lines of a window that lacks a folder, the CMSIS extensions or a loaded solution, and the active-solution line of `get_session_status`; path comparison per platform and the CMSIS Solution extension's csolution search; the csolution files below a folder that is not open yet |
-| `src/core/solutionAnswers.ts`, `src/utils/solutionQueries.ts` | What the answers of the CMSIS Solution extension's getters mean (`getSolutionFile`, `getActiveTargetSet`, `getCbuildRunFile`, `getDfpPath`, `getBspPath`), for every caller; asking the hidden getters only while the extension is active, feature-detected, under a 3 s fence |
+| `src/core/solutionAnswers.ts`, `src/utils/solutionQueries.ts` | What the answers of the CMSIS Solution extension's getters mean (`getSolutionFile`, `getActiveTargetSet`, `getCbuildRunFile`, `getDfpPath`, `getBspPath`), for every caller; asking the getters of API version 3 only while the extension is active, feature-detected, under a 3 s fence |
 | `src/handler/jobText.ts` | job results, `running` replies, `status`, `PROBE_BUSY` refusals, the `get_session_status` task line; `flashFailedHint()` by the task's program |
 | `src/handler/pendingStarts.ts` | starts that reserved a GDB port and got no session or task (#127): their status lines, what they wait for, the take-over by the window's next start, the cancel `stop_debugging` asks for, the note of the `running` reply of `load_and_debug` |
 | `src/core/programLookup.ts`, `src/handler/taskProgram.ts` | The kind of a task's program, the PATH of the CMSIS tasks and VS Code's, the lookup and the SEGGER folders; `failedTaskProgram()`, `gdbServerMissingHint()` |

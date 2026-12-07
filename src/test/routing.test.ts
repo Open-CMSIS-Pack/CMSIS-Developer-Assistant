@@ -25,6 +25,7 @@ import type { IDebuggingHandler } from '../debuggingHandler';
 import type { PackDocsHandlers } from '../packDocsDispatch';
 import { RoutingDebuggingHandler, RoutingOptions } from '../routingDebuggingHandler';
 import { runInCallContext } from '../core/callContext';
+import type { CatalogQuery } from '../core/catalogQuery';
 import { CONTROL_ENVELOPE_HEADER, DEBUG_OPS, KNOWLEDGE_OPS, PACKDOCS_BUILD_OPS, PACKDOCS_DOC_OPS, SOURCE_OPS } from '../core/opTable';
 import { newErrorsNote, newErrorsStatusLine } from '../core/problemFeed';
 import { ProblemJournal } from '../core/problemJournal';
@@ -692,10 +693,134 @@ suite('Multi-window routing', () => {
             const router = newRouter();
             await refusedAs('AMBIGUOUS_WINDOW', router.handleGetDeviceInfo());
             const answer = textOf(await router.handleCmsisQuery({ what: 'boards' }));
-            assert.match(answer, /^(alpha|beta)\|debug\|handleCmsisQuery\|\{"what":"boards"\}$/);
+            assert.match(answer, /^(alpha|beta)\|debug\|handleCmsisQuery\|\{"what":"boards"\}\nAnswered by window pid \d+ \((alpha|beta)\): /);
 
             await router.handleStartDebugging({ workingDirectory: folder('beta') });
             assertAnsweredBy(await router.handleCmsisQuery({ what: 'devices' }), 'beta');
+        });
+
+        test('cmsis_query for one window\'s packs, toolchains or environment is refused on a tie; the catalog is not', async () => {
+            await openWindow('alpha', { workspaceFolders: [folder('alpha')] });
+            const beta = await openWindow('beta', { workspaceFolders: [folder('beta')] });
+            const router = newRouter();
+            const tie = await refusedAs('AMBIGUOUS_WINDOW', router.handleCmsisQuery({ what: 'toolchains' }), /no unambiguous target/);
+            // A read-only query is not sent to load_and_debug, which programs a board: a pin or cmsis_action status chooses.
+            assert.doesNotMatch(tie.hint ?? '', /load_and_debug/);
+            assert.match(tie.hint ?? '', /select_debug_window/);
+            assert.match(tie.hint ?? '', /cmsis_action \{action:'status', window:'<pid>'\}/);
+            assert.strictEqual((tie.data?.candidates as unknown[] | undefined)?.length, 2);
+            // Any other call keeps its hint.
+            const other = await refusedAs('AMBIGUOUS_WINDOW', router.handleCmsisCommand({ action: 'build' }));
+            assert.match(other.hint ?? '', /cmsis_action load_and_debug/);
+            await refusedAs('AMBIGUOUS_WINDOW', router.handleCmsisQuery({ what: 'environment' }), /no unambiguous target/);
+            await refusedAs('AMBIGUOUS_WINDOW', router.handleCmsisQuery({ what: 'packs', scope: 'missing', context: 'A.Debug+B' }));
+            await refusedAs('AMBIGUOUS_WINDOW', router.handleCmsisQuery({ what: 'packs', scope: 'used', context: 'A.Debug+B' }));
+            assert.strictEqual(router.describeTarget(), undefined);
+            // The catalog kinds, and packs used or missing without a context (the window refuses those alike), run as before.
+            const catalog: CatalogQuery[] = [
+                { what: 'boards' }, { what: 'devices' }, { what: 'examples', board: 'B' }, { what: 'debuggers' },
+                { what: 'packs' }, { what: 'packs', scope: 'all' }, { what: 'packs', scope: 'installed', context: 'A.Debug+B' },
+                { what: 'packs', scope: 'missing' }, { what: 'packs', scope: 'used', context: '  ' },
+            ];
+            for (const query of catalog) {
+                assert.match(textOf(await router.handleCmsisQuery(query)), /^(alpha|beta)\|debug\|handleCmsisQuery\|/, JSON.stringify(query));
+            }
+            // A pin, or a session started in one window, decides as for any call.
+            assert.match(router.selectDebugWindow({ pid: beta.pid }), /pinned to/);
+            assertAnsweredBy(await router.handleCmsisQuery({ what: 'toolchains' }), 'beta');
+            const started = newRouter();
+            await started.handleStartDebugging({ workingDirectory: folder('beta') });
+            assertAnsweredBy(await started.handleCmsisQuery({ what: 'environment' }), 'beta');
+            assertAnsweredBy(await started.handleCmsisQuery({ what: 'packs', scope: 'missing', context: 'A.Debug+B' }), 'beta');
+            // The way the refusal names for a client that cannot pin: cmsis_action status in one window, which programs nothing.
+            const chosen = newRouter();
+            await chosen.handleCmsisCommand({ action: 'status', window: String(beta.pid) });
+            assertAnsweredBy(await chosen.handleCmsisQuery({ what: 'toolchains' }), 'beta');
+        });
+
+        test('cmsis_query for one window\'s environment goes to the window that is left when the other closes during the choice', async () => {
+            await openWindow('alpha', { workspaceFolders: [folder('alpha')] });
+            // The ladder saw two windows; by the time the refusal is written only alpha is registered.
+            class ClosingRegistry extends WorkspaceRegistry {
+                private seen = false;
+                override findSoleWindow(): WindowRegistration | undefined {
+                    if (!this.seen) {
+                        this.seen = true;
+                        return undefined;
+                    }
+                    return super.findSoleWindow();
+                }
+            }
+            const router = new RoutingDebuggingHandler(new ClosingRegistry(process.pid, dir, (pid) => livePids.has(pid)), TOOL_MS);
+            assertAnsweredBy(await router.handleCmsisQuery({ what: 'environment' }), 'alpha');
+        });
+
+        test('cmsis_query for one window\'s environment with one worker registered and the router\'s own entry missing goes to the worker, as before', async () => {
+            // The router (this process) has no registration file until its next heartbeat: the worker is the only window.
+            const worker = await openWindow('worker', { workspaceFolders: [folder('worker')], role: 'worker' });
+            const router = newRouter();
+            assertAnsweredBy(await router.handleCmsisQuery({ what: 'environment' }), 'worker');
+            assert.deepStrictEqual(router.describeTarget(), { pid: worker.pid, name: 'worker', reason: 'only-window' });
+        });
+
+        test('a catalog query on a tie names the window that answered, in its text and its data; a chosen window adds nothing', async () => {
+            const catalog = async (): Promise<ToolText> => ({ text: 'Boards: none.', status: 'ok', data: { boards: [] } });
+            const alpha = await openWindow('alpha', { workspaceFolders: [folder('alpha')] }, true, { handleCmsisQuery: catalog });
+            await openWindow('beta', { workspaceFolders: [folder('beta')] }, true, { handleCmsisQuery: catalog });
+            const router = newRouter();
+            const tie = await router.handleCmsisQuery({ what: 'boards' });
+            assert.ok(typeof tie === 'object');
+            const named = /^Boards: none\.\nAnswered by window pid (\d+) \((alpha|beta)\): no window was chosen for this query, and installed packs and settings can differ per window\.$/
+                .exec(tie.text);
+            assert.ok(named, tie.text);
+            assert.deepStrictEqual(tie.data, { boards: [], windowPid: Number(named[1]) });
+            assert.strictEqual(tie.status, 'ok');
+            // A window chosen by the ladder: the worker's reply as it is.
+            router.selectDebugWindow({ pid: alpha.pid });
+            assert.deepStrictEqual(await router.handleCmsisQuery({ what: 'boards' }), { text: 'Boards: none.', status: 'ok', data: { boards: [] } });
+        });
+
+        test('the line of a catalog query on a tie stays true when a window is chosen while the query is out', async () => {
+            let release: () => void = () => undefined;
+            let posted: () => void = () => undefined;
+            const slow = async (): Promise<ToolText> => {
+                posted();
+                await new Promise<void>((done) => { release = done; });
+                return { text: 'Boards: none.', status: 'ok', data: { boards: [] } };
+            };
+            await openWindow('alpha', { workspaceFolders: [folder('alpha')] }, true, { handleCmsisQuery: slow });
+            const beta = await openWindow('beta', { workspaceFolders: [folder('beta')] }, true, { handleCmsisQuery: slow });
+            const choices: Array<(router: RoutingDebuggingHandler) => Promise<unknown>> = [
+                async (router) => router.selectDebugWindow({ pid: beta.pid }),
+                (router) => router.handleCmsisCommand({ action: 'status', window: String(beta.pid) }),
+            ];
+            for (const choose of choices) {
+                const router = newRouter();
+                const isPosted = new Promise<void>((done) => { posted = done; });
+                const call = router.handleCmsisQuery({ what: 'boards' });
+                await isPosted;
+                // The query is out at the window the tie took; beta is chosen before that window answers.
+                await choose(router);
+                assert.strictEqual(router.describeTarget()?.pid, beta.pid);
+                release();
+                const reply = await call;
+                assert.ok(typeof reply === 'object');
+                assert.doesNotMatch(reply.text, /is this session's target/);
+                assert.match(reply.text, /\nAnswered by window pid \d+ \((alpha|beta)\): no window was chosen for this query, and installed packs and settings can differ per window\.$/);
+            }
+        });
+
+        test('cmsis_query for toolchains goes to the only window, and to the default target on a tie, as before', async () => {
+            const alpha = await openWindow('alpha', { workspaceFolders: [folder('alpha')] });
+            assertAnsweredBy(await newRouter().handleCmsisQuery({ what: 'toolchains' }), 'alpha');
+            // The catalog's reply of the only window, and of the default target below, is the window's own, nothing added.
+            assert.strictEqual(textOf(await newRouter().handleCmsisQuery({ what: 'boards' })), echo('alpha', 'debug', 'handleCmsisQuery', { what: 'boards' }));
+            await openWindow('beta', { workspaceFolders: [folder('beta')] });
+            await new WorkspaceRegistry(process.pid, dir, (pid) => livePids.has(pid))
+                .writeDefaultTarget({ pid: alpha.pid, workspaceFolder: folder('alpha'), name: 'alpha', setAt: 1_000 });
+            assertAnsweredBy(await newRouter().handleCmsisQuery({ what: 'toolchains' }), 'alpha');
+            assertAnsweredBy(await newRouter().handleCmsisQuery({ what: 'packs', scope: 'used', context: 'A.Debug+B' }), 'alpha');
+            assert.strictEqual(textOf(await newRouter().handleCmsisQuery({ what: 'boards' })), echo('alpha', 'debug', 'handleCmsisQuery', { what: 'boards' }));
         });
 
         test('create_solution runs in the window that has exactly that folder open, before one that holds its parent', async () => {

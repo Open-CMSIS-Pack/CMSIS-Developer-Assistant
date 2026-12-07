@@ -20,7 +20,8 @@
  * active project), `knowledge_get` (one unit, whole) and `knowledge_expand`
  * (one hop in the graph). Always on: the core index ships with the
  * extension (`resources/knowledge/core.db`, pinned by `core.lock.json`),
- * `knowledge.indexPath` replaces it, packs and the workspace add their own;
+ * `knowledge.indexPath` replaces it, packs, the user (`~/.cmsis`) and the
+ * workspace add their own;
  * see docs/architecture/knowledge.md and docs/proposals/knowledge-base.md.
  *
  * The shape of `BuildInfoHandler`: no `vscode` import, the host is
@@ -28,14 +29,15 @@
  */
 
 import * as fs from 'fs';
+import * as path from 'path';
 import { describeFacts, ProjectFactsResult } from './core/knowledge/projectFacts';
 import {
     contextEntities, DEFAULT_RESULTS, isIncomplete, knownMessages, ProjectFacts, searchKnowledge, SearchHit, tokensOf,
 } from './core/knowledge/search';
-import { discoverIndexes, PackFolder } from './core/knowledge/packIndexes';
+import { discoverIndexes, PACK_INDEX, PackFolder, sameIndexFile, WORKSPACE_INDEX } from './core/knowledge/packIndexes';
 import { KnowledgeNode, KnowledgeReader, KnowledgeSet, Neighbour, readRank } from './core/knowledge/store';
 import type { PackDocsLog } from './core/packDocs/host';
-import { JsonObject, JsonValue, ToolError, ToolText } from './core/toolResult';
+import { JsonObject, JsonValue, Refusal, ToolError, ToolText } from './core/toolResult';
 import { runTool } from './core/toolRun';
 
 /** What the handler needs from its window. */
@@ -48,6 +50,12 @@ export interface KnowledgeHost {
     packRoot(): Promise<string | undefined>;
     /** The open workspace folders, which may carry `.cmsis/knowledge.db`. */
     workspaceFolders(): string[];
+    /**
+     * The user's home folder, whose `.cmsis/knowledge.db` holds the user's
+     * own units and is read whatever the workspace; a host without the
+     * method, or without a home folder, has no such index.
+     */
+    userFolder?(): string | undefined;
     /**
      * The folders of the active target's packs, when the host knows them
      * outside the pack root (the CMSIS Solution extension's DFP and BSP
@@ -62,6 +70,8 @@ export interface KnowledgeHost {
 export interface KnowledgeHandlerOptions {
     /** Default per-call timeout. */
     timeoutMs: number;
+    /** The deadline of `knownIndexFiles` on the host's pack root and pack folders; {@link KNOWN_INDEXES_MS} when absent. */
+    knownIndexesMs?: number;
 }
 
 export interface KnowledgeSearchArgs {
@@ -83,6 +93,8 @@ export interface KnowledgeExpandArgs {
 }
 
 const TIMEOUT_NOTE = 'Call again.';
+/** How long `knownIndexFiles` waits for the pack root and the pack folders, which ask VS Code's file search and CMSIS Solution. */
+const KNOWN_INDEXES_MS = 10_000;
 /** Neighbours one `knowledge_expand` lists; a pack entity has thousands. */
 const MAX_NEIGHBOURS = 40;
 /** Characters of a read link's quote that a line shows; the longest quote of the core index has 297. */
@@ -110,10 +122,35 @@ function hitLines(hit: SearchHit, position: number): string[] {
     return [`${position}. ${hit.id} · ${marks.join(' · ')}`, `   ${hit.title}`, ...(hit.summary && hit.summary !== hit.title ? [`   ${hit.summary}`] : [])];
 }
 
+/**
+ * A quote over {@link QUOTE_CHARS} UTF-16 units cut to that many and "…"; a
+ * character of two units that the cut would split goes whole.
+ */
+function cutQuote(text: string): string {
+    if (text.length <= QUOTE_CHARS) {
+        return text;
+    }
+    const last = text.charCodeAt(QUOTE_CHARS - 1);
+    return `${text.slice(0, last >= 0xd800 && last <= 0xdbff ? QUOTE_CHARS - 1 : QUOTE_CHARS)}…`;
+}
+
 /** A quote on one line and of a bounded length: a place in a text can run over several lines. */
 function quoteLine(where: string, quote: string): string {
-    const flat = quote.replace(/\s+/g, ' ').trim();
-    return `\n      ${where}: "${flat.length > QUOTE_CHARS ? `${flat.slice(0, QUOTE_CHARS)}…` : flat}"`;
+    return `\n      ${where}: "${cutQuote(quote.replace(/\s+/g, ' ').trim())}"`;
+}
+
+/**
+ * A neighbour for the structured reply: a quote over {@link QUOTE_CHARS}
+ * characters is cut as in the text; a neighbour without one is returned as it is.
+ */
+function neighbourData(neighbour: Neighbour): Neighbour {
+    const quote = neighbour.quote;
+    if (!quote || !Object.values(quote).some((text) => typeof text === 'string' && text.length > QUOTE_CHARS)) {
+        return neighbour;
+    }
+    const clipped = Object.fromEntries(Object.entries(quote).map(([where, text]) =>
+        [where, typeof text === 'string' ? cutQuote(text) : text]));
+    return { ...neighbour, quote: clipped };
 }
 
 /** One relation as a line; under it the neighbour's summary and, when the neighbour carries them, the quotes of a read link. */
@@ -142,10 +179,11 @@ export class KnowledgeHandler {
         return this.run('knowledge_search', args, async () => {
             const query = args.query?.trim();
             if (!query) {
-                throw new ToolError('INVALID_ARGUMENT', 'knowledge_search needs a query', 'Pass the exact error text, or the question in a few words.');
+                throw new Refusal('INVALID_ARGUMENT', 'knowledge_search needs a query', 'Pass the exact error text, or the question in a few words.');
             }
-            const index = await this.index();
+            // The project first: a set closed while this call waits would leave it a closed reader.
             const project = await this.host.projectFacts();
+            const index = await this.index();
             const tools = (args.tools ?? []).map((tool) => tool.trim()).filter((tool) => tool.length > 0);
             const facts: ProjectFacts | undefined = project.facts || tools.length > 0 ? { ...project.facts, tools } : undefined;
             const context = facts ? contextEntities(index, facts) : undefined;
@@ -261,7 +299,7 @@ export class KnowledgeHandler {
                 }
             }
             const data: JsonObject = {
-                id: node.id, total, neighbours: asJson(neighbours),
+                id: node.id, total, neighbours: asJson(neighbours.map(neighbourData)),
                 ...(counts.length > 0 ? { byRelation: asJson(Object.fromEntries(counts.map((entry) => [entry.relation, entry.count]))) } : {}),
             };
             return { text: lines.join('\n'), status: 'ok', data };
@@ -295,8 +333,8 @@ export class KnowledgeHandler {
     public async browseSearch(query: string, useContext: boolean): Promise<{
         ids: string[]; exact: string[]; unverified: string[]; matched: number; context?: string; note?: string;
     }> {
-        const index = await this.index();
         const project = useContext ? await this.host.projectFacts() : undefined;
+        const index = await this.index();
         const context = project?.facts ? contextEntities(index, project.facts) : undefined;
         const result = searchKnowledge(index, query, { context, k: BROWSE_RESULTS, budgetTokens: Number.MAX_SAFE_INTEGER, includeIncomplete: true });
         return {
@@ -320,8 +358,8 @@ export class KnowledgeHandler {
                 return [];
             }
             // The context of the build that failed: the active target now, not the project of the last search.
-            const index = await this.index();
             const project = await this.host.projectFacts();
+            const index = await this.index();
             const context = project.facts ? contextEntities(index, project.facts) : undefined;
             return knownMessages(index, messages, context).map(({ id, summary }) => (summary
                 ? `Known message: knowledge_get { id: "${id}" } — the error line it matches only sums up the errors before it; fix the first of those.`
@@ -333,18 +371,34 @@ export class KnowledgeHandler {
     }
 
     /**
-     * The index files besides the workspaces' own: the base index and every
-     * pack's. A workspace index is built against them (relation targets,
-     * confirmed `applies_to` names). Never throws.
+     * The index files a folder's index is built against (relation targets,
+     * confirmed `applies_to` names): the base index, every pack's and, for
+     * a workspace folder, the user's own, which a reader asks before the
+     * workspace's. The user's own index is built without it (`withUser`
+     * false). Never throws.
      */
-    public async knownIndexFiles(): Promise<string[]> {
+    public async knownIndexFiles(withUser: boolean = true): Promise<string[]> {
+        const ms = this.options.knownIndexesMs ?? KNOWN_INDEXES_MS;
+        let timer: NodeJS.Timeout | undefined;
         try {
             const base = this.host.indexPath();
-            const packs = discoverIndexes(await this.host.packRoot(), [], await this.packFolders()).map((found) => found.file);
-            return [...(base === undefined ? [] : [base]), ...packs.filter((file) => file !== base)];
+            // A file search that never answers would hold the build for good: after the deadline it knows no pack's index.
+            const where = await Promise.race([
+                (async (): Promise<[string | undefined, readonly PackFolder[]]> => [await this.host.packRoot(), await this.packFolders()])(),
+                new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), ms); }),
+            ]);
+            if (where === undefined) {
+                this.host.log.debug(`knowledge: the packs gave no answer within ${ms} ms; the build knows no pack's index`);
+            }
+            const [packRoot, packFolders] = where ?? [undefined, []];
+            const others = discoverIndexes(packRoot, [], packFolders, withUser ? this.userFolder() : undefined)
+                .map((found) => found.file);
+            return [...(base === undefined ? [] : [base]), ...others.filter((file) => base === undefined || !sameIndexFile(file, base))];
         } catch (caught) {
             this.host.log.debug(`knowledge: no known indexes: ${caught instanceof Error ? caught.message : String(caught)}`);
             return [];
+        } finally {
+            clearTimeout(timer);
         }
     }
 
@@ -357,8 +411,9 @@ export class KnowledgeHandler {
     // ---------------------------------------------------------------- helpers
 
     /**
-     * The index of the setting with every index the installed packs and the
-     * workspace carry, reopened when any file was rebuilt, added or removed.
+     * The index of the setting with every index the installed packs, the
+     * user's home folder and the workspace carry, reopened when any file was
+     * rebuilt, added or removed.
      */
     private async index(): Promise<KnowledgeReader> {
         return this.openSet(await this.host.packRoot(), await this.packFolders());
@@ -374,6 +429,16 @@ export class KnowledgeHandler {
         }
     }
 
+    /** The host's home folder; none when it has no answer. Never throws. */
+    private userFolder(): string | undefined {
+        try {
+            return this.host.userFolder?.() || undefined;
+        } catch (caught) {
+            this.host.log.debug(`knowledge: no home folder: ${caught instanceof Error ? caught.message : String(caught)}`);
+            return undefined;
+        }
+    }
+
     /** The set for a pack root and the active target's pack folders, reused while no file changed. */
     private openSet(packRoot: string | undefined, packFolders: readonly PackFolder[]): KnowledgeReader {
         const file = this.host.indexPath();
@@ -381,8 +446,8 @@ export class KnowledgeHandler {
             throw new ToolError('TOOL_DISABLED', 'No knowledge index is set',
                 'Ask the user to set cmsis-developer-assistant.knowledge.indexPath to a knowledge.db.');
         }
-        const files = [{ label: 'base', file }, ...discoverIndexes(packRoot, this.host.workspaceFolders(), packFolders)
-            .filter((found) => found.file !== file)];
+        const files = [{ label: 'base', file }, ...discoverIndexes(packRoot, this.host.workspaceFolders(), packFolders, this.userFolder())
+            .filter((found) => !sameIndexFile(found.file, file))];
         const key = files.map(({ label, file: each }) => {
             try {
                 const stat = fs.statSync(each);
@@ -404,13 +469,62 @@ export class KnowledgeHandler {
     private async nodeOf(tool: string, id: string | undefined): Promise<KnowledgeNode> {
         const wanted = id?.trim();
         if (!wanted) {
-            throw new ToolError('INVALID_ARGUMENT', `${tool} needs an id`, 'Take the id from a knowledge_search result.');
+            throw new Refusal('INVALID_ARGUMENT', `${tool} needs an id`, 'Take the id from a knowledge_search result.');
         }
-        const node = (await this.index()).node(wanted);
+        const packRoot = await this.host.packRoot();
+        const packFolders = await this.packFolders();
+        const node = this.openSet(packRoot, packFolders).node(wanted);
         if (node === undefined) {
-            throw new ToolError('INVALID_ARGUMENT', `The knowledge index has no "${wanted}"`, 'Take the id from a knowledge_search result.');
+            // A Refusal only for a confirmed miss: when an index place could not be looked at, the unit may be there.
+            const unread = this.unreadIndexPlace(packRoot, packFolders);
+            const Miss = unread === undefined ? Refusal : ToolError;
+            if (unread !== undefined) {
+                this.host.log.debug(`knowledge: ${tool} "${wanted}" missed while ${unread}`);
+            }
+            throw new Miss('INVALID_ARGUMENT', `The knowledge index has no "${wanted}"`, 'Take the id from a knowledge_search result.');
         }
         return node;
+    }
+
+    /**
+     * The first place an index may lie that could not be looked at for
+     * another reason than its absence (a folder without permission, say),
+     * as `<place>: <code>`; undefined when every place answered. The places
+     * are the ones the handler names: each workspace folder's and the home
+     * folder's `.cmsis/knowledge.db`, each pack folder's index, the pack root
+     * and its local repository index.
+     */
+    private unreadIndexPlace(packRoot: string | undefined, packFolders: readonly PackFolder[]): string | undefined {
+        const home = this.userFolder();
+        const files = [
+            ...this.host.workspaceFolders().map((folder) => path.join(folder, WORKSPACE_INDEX)),
+            ...(home ? [path.join(home, WORKSPACE_INDEX)] : []),
+            ...packFolders.map(({ dir }) => path.join(dir, PACK_INDEX)),
+            ...(packRoot ? [path.join(packRoot, '.Local', 'local_repository.pidx')] : []),
+        ];
+        const absent = (caught: unknown): boolean => {
+            const code = (caught as NodeJS.ErrnoException | undefined)?.code;
+            return code === 'ENOENT' || code === 'ENOTDIR';
+        };
+        for (const file of files) {
+            try {
+                fs.statSync(file);
+            } catch (caught) {
+                if (!absent(caught)) {
+                    return `${file}: ${(caught as NodeJS.ErrnoException).code ?? String(caught)}`;
+                }
+            }
+        }
+        if (packRoot) {
+            try {
+                fs.readdirSync(packRoot);
+            } catch (caught) {
+                if (!absent(caught)) {
+                    return `${packRoot}: ${(caught as NodeJS.ErrnoException).code ?? String(caught)}`;
+                }
+            }
+        }
+        return undefined;
     }
 
     private run(tool: string, args: object, body: () => Promise<ToolText>): Promise<ToolText> {

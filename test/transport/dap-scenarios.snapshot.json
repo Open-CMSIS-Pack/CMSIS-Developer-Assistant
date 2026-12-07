@@ -3133,7 +3133,7 @@
             "action": "open_solution",
             "path": "<tmp>/project/Sensor/Sensor.csolution.yml"
           },
-          "text": "<tmp>/project/Sensor is open in this VS Code window. Active solution: <tmp>/project/Sensor/Sensor.csolution.yml, target NUCLEO-F401RE. Next: cmsis_action build, then load_and_debug.\n<tmp>/project/.vscode.d/tasks.json is not read: CMSIS Solution merges .vscode.d drop-ins from the active csolution's own folder only, so it belongs in <tmp>/project/Sensor/.vscode.d. Move it there; then cmsis_action refresh (or the command Update Debug Tasks and Launch Configurations) merges the drop-in, provided the target set names a debugger.",
+          "text": "<tmp>/project/Sensor is open in this VS Code window. Active solution: <tmp>/project/Sensor/Sensor.csolution.yml, target NUCLEO-F401RE. Next: cmsis_action build, then load_and_debug.\n<tmp>/project/.vscode.d/tasks.json is not read: CMSIS Solution merges .vscode.d drop-ins from the active csolution's own folder only, so it belongs in <tmp>/project/Sensor/.vscode.d. If it was written for this csolution, move it there, or merge it with the file of the same name already there; never overwrite that file; then cmsis_action refresh (or the command Update Debug Tasks and Launch Configurations) merges the drop-in, provided the target set names a debugger.",
           "traffic": [
             "api: getSolutionFile",
             "api: getActiveTarget"
@@ -3169,7 +3169,7 @@
         {
           "tool": "get_session_status",
           "args": {},
-          "text": "State: no-session\nDAP responsive: false\nDiagnostics: serverVersion=<version>, liveSessionsInThisWindow=0, vscodeActiveDebugSession=undefined\nCMSIS Solution 1.72.0 is too old: it offers no API version 3, so cmsis_query and cmsis_action are refused until the user updates it (a release after 1.72.0); only cmsis_action status, and open_solution for a folder that is not open yet, still answer. flash and the debugging, documentation and build-artefact tools work as before.\nCMSIS tasks: last load_and_run ✅ ended by itself, exit 0 <n>s ago; last clean ✅ <n>s ago; last rebuild ✅ <n>s ago; last build ⚠️ exit 0, not confirmed <n>s ago\nHint: no debug session is running in the VS Code window this call was routed to. Start one with cmsis_action load_and_debug (CMSIS targets) or start_debugging. If a session IS running and you expected to reach it, it is in a different window: call list_debug_windows to see which windows are registered and which one holds the session, then select_debug_window to pin it for this session. If you just reinstalled the extension, reload the window so the new build is active.\n\nTool rules: board, build, serial and documentation work goes through these tools, not the shell (see the server instructions). Procedures for CMSIS tasks come from knowledge_search and knowledge_get: look one up before you start.\n\nTool stats (this session): <trailer>",
+          "text": "State: no-session\nDAP responsive: false\nDiagnostics: serverVersion=<version>, liveSessionsInThisWindow=0, vscodeActiveDebugSession=undefined\nCMSIS Solution 1.72.0 is too old: it offers no API version 3, so cmsis_query and cmsis_action are refused until the user updates it (to 1.74.0 or later); only cmsis_action status, and open_solution for a folder that is not open yet, still answer. flash and the debugging, documentation and build-artefact tools work as before.\nCMSIS tasks: last load_and_run ✅ ended by itself, exit 0 <n>s ago; last clean ✅ <n>s ago; last rebuild ✅ <n>s ago; last build ⚠️ exit 0, not confirmed <n>s ago\nHint: no debug session is running in the VS Code window this call was routed to. Start one with cmsis_action load_and_debug (CMSIS targets) or start_debugging. If a session IS running and you expected to reach it, it is in a different window: call list_debug_windows to see which windows are registered and which one holds the session, then select_debug_window to pin it for this session. If you just reinstalled the extension, reload the window so the new build is active.\n\nTool rules: board, build, serial and documentation work goes through these tools, not the shell (see the server instructions). Procedures for CMSIS tasks come from knowledge_search and knowledge_get: look one up before you start.\n\nTool stats (this session): <trailer>",
           "traffic": []
         },
         {
@@ -3178,7 +3178,7 @@
             "action": "build"
           },
           "isError": true,
-          "text": "[TOOL_DISABLED] CMSIS 'build' not attempted: the CMSIS Solution extension 1.72.0 offers no API version 3, so its active solution and target cannot be read.\nAsk the user to update the CMSIS Solution extension: this needs its API version 3, which comes with a release after 1.72.0 (today only its nightly build).",
+          "text": "[TOOL_DISABLED] CMSIS 'build' not attempted: the CMSIS Solution extension 1.72.0 offers no API version 3, so its active solution and target cannot be read.\nAsk the user to update the CMSIS Solution extension: this needs its API version 3, which CMSIS Solution 1.74.0 and later offer.",
           "traffic": []
         },
         {

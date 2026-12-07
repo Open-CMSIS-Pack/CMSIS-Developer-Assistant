@@ -70,8 +70,8 @@ suite('the retired user documents folder and download store', () => {
         assert.strictEqual(countLegacyUserDocs(path.join(root, 'missing')), 0);
         assert.strictEqual(legacyUserDocsNotice(root, expected),
             `The user documents folder ${root} (${expected} PDFs) is no longer used: the documentation tools do not read it. `
-            + 'Add the documents you still need to a target with Add Document in the Target Documents view or Import Document for Current Target, '
-            + 'then delete the folder.');
+            + 'Add the documents you still need to a target with Add Document in the Target Documents view or Import Document for Current Target. '
+            + 'Delete the folder only when it holds nothing else you keep and every document you still need opens from a place outside it: a document added for the project is not copied.');
         assert.match(legacyUserDocsNotice('/u', 1) ?? '', /^The user documents folder \/u \(1 PDF\) is no longer used/);
         assert.strictEqual(legacyUserDocsNotice(root, 0), undefined, 'an empty or missing folder needs no word');
         assert.strictEqual(resolveUserDocsDir(''), path.join(os.homedir(), '.cmsis-pack-docs', 'user'));

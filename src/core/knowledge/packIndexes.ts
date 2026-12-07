@@ -16,13 +16,15 @@
 
 /**
  * Where knowledge indexes come from besides the setting: every installed
- * pack that carries one, and the workspace. A pack ships its knowledge in
- * the folder `.knowledge` next to its PDSC: the units as Markdown in
- * `.knowledge/units/` and the index `.knowledge/knowledge.db`, built by
- * `cmsis-knowledge` (cmsis-developer-assistant-tools). A project keeps its
- * own index as `.cmsis/knowledge.db`. All of them are opened whatever the
- * active target; the units of a pack are scoped to it (`scoped_to`), so a
- * search offers them only to a project that uses the pack.
+ * pack that carries one, the user's home folder and the workspace. A pack
+ * ships its knowledge in the folder `.knowledge` next to its PDSC: the units
+ * as Markdown in `.knowledge/units/` and the index `.knowledge/knowledge.db`,
+ * built by `cmsis-knowledge` (cmsis-developer-assistant-tools). A project
+ * keeps its own index as `.cmsis/knowledge.db` of a workspace folder, and a
+ * user theirs as `~/.cmsis/knowledge.db`, which every window reads. All of
+ * them are opened whatever the active target; the units of a pack are scoped
+ * to it (`scoped_to`), so a search offers them only to a project that uses
+ * the pack.
  *
  * Found by reading the pack root (`<root>/<Vendor>/<Pack>/<version>/`), the
  * local repository index cpackget keeps (`.Local/local_repository.pidx`,
@@ -37,11 +39,13 @@ import * as path from 'path';
 
 /** The index of a pack, relative to the folder of its PDSC. */
 export const PACK_INDEX = path.join('.knowledge', 'knowledge.db');
-/** The index of a workspace folder, relative to it. */
+/** The index of a workspace folder, relative to it; the user's own index has the same place in the home folder. */
 export const WORKSPACE_INDEX = path.join('.cmsis', 'knowledge.db');
+/** The label of the user's own index. */
+export const USER_LABEL = 'user';
 
 export interface FoundIndex {
-    /** `Vendor::Pack@version` for a pack, `workspace` or `workspace:<name>` for a folder. */
+    /** `Vendor::Pack@version` for a pack, `user` for the user's own, `workspace` or `workspace:<name>` for a folder. */
     label: string;
     file: string;
 }
@@ -138,6 +142,12 @@ export function packFolderIndexes(packFolders: readonly PackFolder[]): FoundInde
     return found;
 }
 
+/** The user's own index, `.cmsis/knowledge.db` of the home folder: none without a home folder or without the file. */
+export function userIndexes(home: string | undefined): FoundIndex[] {
+    const file = home ? indexIn(home, WORKSPACE_INDEX) : undefined;
+    return file === undefined ? [] : [{ label: USER_LABEL, file }];
+}
+
 /** The index a workspace folder carries under `.cmsis/`. */
 export function workspaceIndexes(folders: readonly string[]): FoundIndex[] {
     const found: FoundIndex[] = [];
@@ -160,15 +170,38 @@ function sameFileKey(file: string): string {
 }
 
 /**
- * Every index besides the base one, packs first, without a file twice: a
- * pack folder that lies in the pack root keeps the label of the installed
- * pack.
+ * Whether two names are one index file: the same spelling, or the same
+ * real path when both resolve. A name that does not resolve is compared by
+ * its spelling only; so is every name on Windows.
  */
-export function discoverIndexes(packRoot: string | undefined, folders: readonly string[], packFolders: readonly PackFolder[] = []): FoundIndex[] {
+export function sameIndexFile(a: string, b: string): boolean {
+    if (a === b) {
+        return true;
+    }
+    if (process.platform === 'win32') {
+        return false;
+    }
+    try {
+        return fs.realpathSync(a) === fs.realpathSync(b);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Every index besides the base one, without a file twice: the packs first,
+ * then the user's own (`home`), then the workspace's. A pack folder that
+ * lies in the pack root keeps the label of the installed pack, and a
+ * workspace folder that is the home folder is the user's.
+ */
+export function discoverIndexes(
+    packRoot: string | undefined, folders: readonly string[], packFolders: readonly PackFolder[] = [], home?: string,
+): FoundIndex[] {
     const all = [
         ...(packRoot ? installedPackIndexes(packRoot) : []),
         ...(packRoot ? localRepositoryIndexes(packRoot) : []),
         ...packFolderIndexes(packFolders),
+        ...userIndexes(home),
         ...workspaceIndexes(folders),
     ];
     const seen = new Set<string>();

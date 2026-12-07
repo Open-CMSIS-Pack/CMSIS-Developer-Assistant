@@ -595,12 +595,12 @@ export function renderBuildFailure(report: BuildFailureReport, options: BuildFai
 }
 
 /**
- * No log to read. Points at `cmsis_action build`, whose diagnostic re-run
- * writes the log this tool reads, never at a cbuild command line: the tool
+ * No log to read. Points at `cmsis_action build`, which writes the log this
+ * tool reads (cbuild's captured output, or its diagnostic re-run), never at a cbuild command line: the tool
  * rules keep cbuild out of the agent's shell.
  */
 export function renderNoLog(globs: readonly string[], ctxLine?: string): string {
     return `${ctxLine ? `${ctxLine}\n` : ''}No build log found (searched ${globs.join(', ')}). The CMSIS Solution extension runs cbuild in a terminal and keeps no log file. ` +
-        `cmsis_action build shows the error lines of a failed build itself: it re-runs cbuild with --log into ${DIAGNOSTIC_LOG_PATH}, which this tool then reads. ` +
+        `cmsis_action build shows the error lines of a failed build itself and writes the log this tool reads: cbuild's output into out/cmsis-developer-assistant/build-<target>.log when CMSIS Solution hands it out, else, after a failed build, a re-run of cbuild with --log into ${DIAGNOSTIC_LOG_PATH}. ` +
         'Pass file: <path> for a log the user saved elsewhere. Do not run cbuild yourself.';
 }

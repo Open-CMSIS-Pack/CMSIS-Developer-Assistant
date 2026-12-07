@@ -10,6 +10,11 @@ storage, see [Pack Docs storage at a glance](pack-docs-storage-overview.md).
 > text and the search index lie in CMSIS Solution's document folder
 > `~/.cmsis/docs/`, and `<globalStorageUri>/packdocs/` is only the fallback.
 > See *Storage* in [packDocs.md](../architecture/packDocs.md#storage).
+> The originals' places below are history too: the user documents folder
+> (`packDocs.userDocsDir`, default `~/.cmsis-pack-docs/user`) is no longer
+> read, and the downloads under `<globalStorageUri>/packdocs/arm/` and
+> `web/` move once into the document service; a document is added with
+> **Add Document** or **Import Document for Current Target** instead.
 
 ## The boundary today
 

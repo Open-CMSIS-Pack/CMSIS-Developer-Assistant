@@ -302,7 +302,8 @@ export class BuildInfoHandler {
      * Candidate build logs, newest first; logs under the context's out/ folder
      * come before workspace-wide ones. The out/ folder is the solution's, so
      * it holds the captured logs of every target: those of another target
-     * than the context's are no candidates.
+     * than the context's are no candidates, nor are those of another
+     * solution, found under the folder of the solution the run names.
      */
     private async findLogs(ctx: BuildContext | undefined, log: BuildInfoHost['log']): Promise<string[]> {
         const found = new Set<string>();
@@ -313,7 +314,11 @@ export class BuildInfoHandler {
         }
         const outDir = ctx ? path.dirname(ctx.run.file) : undefined;
         const targetType = ctx?.run.targetType;
-        const entries = [...found].filter(f => !targetType || isResultLogOf(f, targetType) !== false).map(f => {
+        // A captured log lies under its solution's folder: another solution's with the same target type is no candidate.
+        const solutionDir = ctx?.run.solution ? path.dirname(path.resolve(path.dirname(ctx.run.file), ctx.run.solution)) : undefined;
+        const ofSolution = (f: string): boolean => !solutionDir || isResultLogOf(f, targetType ?? '') === undefined
+            || path.resolve(f).startsWith(solutionDir + path.sep);
+        const entries = [...found].filter(f => (!targetType || isResultLogOf(f, targetType) !== false) && ofSolution(f)).map(f => {
             try {
                 const st = fs.statSync(f);
                 return { file: f, mtimeMs: st.mtimeMs, inOut: outDir ? f.startsWith(outDir + path.sep) : false };

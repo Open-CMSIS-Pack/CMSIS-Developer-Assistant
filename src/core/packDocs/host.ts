@@ -146,6 +146,12 @@ export interface PackDocsHost {
      */
     activeCbuildRunFile?(): Promise<string | undefined>;
     /**
+     * The csolution the CMSIS Solution extension has active (`getSolutionFile`):
+     * `active` false when it has none; undefined when it gave no answer (not
+     * installed, no API version 3, a failure or no answer in time).
+     */
+    activeSolution?(): Promise<{ active: boolean; file?: string } | undefined>;
+    /**
      * The folders the CMSIS Solution extension names for the active target's
      * DFP and BSP (`getDfpPath`, `getBspPath`), as it answers them: possibly
      * outside the pack root (a csolution `packs:` entry with `path:`), and

@@ -115,6 +115,13 @@ export interface EmulatorOptions {
     /** Watch the inventories for changes by others (off in tests). */
     watch?: boolean;
     now?: () => Date;
+    /**
+     * Whether an open request is also shown as the document's `error` in
+     * `docs.yml` (the setting `packDocs.inventoryRequests`); asked at every
+     * write. Without it: shown, as before. The request itself is always kept
+     * in `docs.xtra.yml`.
+     */
+    mirrorRequests?: () => boolean;
 }
 
 /** One entry as stored. */
@@ -220,6 +227,8 @@ const PROJECT_HEADER = '# Documents of this project, in the layout of ~/.cmsis/d
 
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 5_000;
+/** Failed creates of the lock in a row, with no lock file there, that end the wait with the error. */
+const LOCK_CREATE_TRIES = 5;
 
 const isUrl = (text: string): boolean => /^https?:\/\//i.test(text);
 
@@ -368,6 +377,20 @@ function realPath(file: string): string {
     }
 }
 
+/** Whether two folders are one: the same path with links resolved, or the same device and inode (a bind mount, a firmlink). */
+function sameFolder(one: string, other: string): boolean {
+    if (realPath(one) === realPath(other)) {
+        return true;
+    }
+    try {
+        const a = fs.statSync(one);
+        const b = fs.statSync(other);
+        return a.dev === b.dev && a.ino === b.ino;
+    } catch {
+        return false;
+    }
+}
+
 /** The emulated service. */
 export class EmulatedDocumentService implements DocumentService {
     readonly version = DOCUMENT_SERVICE_VERSION;
@@ -375,6 +398,8 @@ export class EmulatedDocumentService implements DocumentService {
     private readonly watchers = new Map<string, fs.FSWatcher>();
     /** Where each document read from `docs.yml` lies in it. */
     private readonly places = new WeakMap<Entry, MainPlace>();
+    /** The entries whose request this window sets in the write under way: the mirror setting decides only for them. */
+    private readonly requestedHere = new WeakSet<Entry>();
     /** Where each document read from a project's `docs.yml` lies in it. */
     private readonly projectPlaces = new WeakMap<Entry, ProjectPlace>();
     private changeTimer: NodeJS.Timeout | undefined;
@@ -405,6 +430,64 @@ export class EmulatedDocumentService implements DocumentService {
     private managed(file: string): boolean {
         const relative = path.relative(this.copiesDir, path.resolve(file));
         return relative.length > 0 && !relative.startsWith('..') && !path.isAbsolute(relative);
+    }
+
+    /** Whether the folder that holds `target` lies in the folder of the copies, links resolved on both sides; always on Windows. */
+    private inStore(target: string): boolean {
+        if (process.platform === 'win32') {
+            return true;
+        }
+        const store = realPath(this.copiesDir);
+        let dir = realPath(path.dirname(target));
+        const relative = path.relative(store, dir);
+        if (relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))) {
+            return true;
+        }
+        // Another name of the store (a bind mount, a firmlink): the same folder by device and inode, somewhere above.
+        let id: fs.Stats;
+        try {
+            id = fs.statSync(store);
+        } catch {
+            return false;
+        }
+        for (;;) {
+            try {
+                const st = fs.statSync(dir);
+                if (st.dev === id.dev && st.ino === id.ino) {
+                    return true;
+                }
+            } catch {
+                // Not there: look further up.
+            }
+            const up = path.dirname(dir);
+            if (up === dir) {
+                return false;
+            }
+            dir = up;
+        }
+    }
+
+    /**
+     * Whether Remove may delete `own`, the copy folder of the row whose copy is
+     * `file`, as a whole: the folder the row's path names as the file system
+     * resolves it (a `..` after a link is not folded away by name), and either
+     * itself a link (only the link goes) or in the store. Always on Windows.
+     */
+    private removableFolder(own: string, file: string): boolean {
+        if (process.platform === 'win32') {
+            return true;
+        }
+        if (realPath(path.dirname(file)) !== realPath(own)) {
+            return false;
+        }
+        try {
+            if (fs.lstatSync(own).isSymbolicLink()) {
+                return true;
+            }
+        } catch {
+            // Not there: as for a folder.
+        }
+        return this.inStore(own);
     }
 
     // ── reading and writing ──
@@ -642,6 +725,20 @@ export class EmulatedDocumentService implements DocumentService {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         const temporary = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
         fs.writeFileSync(temporary, text, 'utf-8');
+        // The new file does not widen the group and other bits of the one it replaces, when both have one owner and group;
+        // it may be narrower where the umask is. The owner's bits stay as created. Else, and on Windows, the mode it was
+        // created with, as before. An access list of the old file is not carried over, as before.
+        if (process.platform !== 'win32') {
+            try {
+                const old = fs.statSync(file);
+                const made = fs.statSync(temporary);
+                if (old.uid === made.uid && old.gid === made.gid) {
+                    fs.chmodSync(temporary, made.mode & (old.mode | 0o600) & 0o777);
+                }
+            } catch {
+                // No file before it: nothing to keep.
+            }
+        }
         fs.renameSync(temporary, file);
     }
 
@@ -650,18 +747,31 @@ export class EmulatedDocumentService implements DocumentService {
         const lock = `${file}.lock`;
         fs.mkdirSync(path.dirname(file), { recursive: true });
         const started = Date.now();
+        // Failed creates in a row while no lock file is there: a folder that cannot be written, after a few.
+        let failures = 0;
         for (;;) {
             try {
                 fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
                 break;
-            } catch {
+            } catch (caught) {
+                let present = true;
                 try {
                     if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) {
                         fs.rmSync(lock, { force: true });
+                        failures = 0;
                         continue;
                     }
-                } catch {
-                    continue;
+                } catch (gone) {
+                    present = (gone as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT';
+                }
+                // Windows refuses a create for a moment (EPERM, EBUSY) while another window removes its lock: no
+                // failure ends the wait at once, only a run of them without a lock file there.
+                if ((caught as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST' && !present) {
+                    if (++failures >= LOCK_CREATE_TRIES) {
+                        throw new Error(`${lock} cannot be created (${caught instanceof Error ? caught.message.split('\n')[0] : String(caught)})`);
+                    }
+                } else {
+                    failures = 0;
                 }
                 if (Date.now() - started > LOCK_WAIT_MS) {
                     throw new Error(`${lock} is held by another window`);
@@ -761,11 +871,20 @@ export class EmulatedDocumentService implements DocumentService {
             }
         }
         // An open request, as the one line CMSIS Solution shows on the document. A failure nobody has to act on (a cancel,
-        // a limit, an HTML-only document) is no badge in its view: it stays in the state file.
-        const line = (entry.requested?.reason ?? '').replace(/\s+/g, ' ').trim();
+        // a limit, an HTML-only document) is no badge in its view: it stays in the state file. The mirror setting is this
+        // window's: it decides for a request this window makes; any other request keeps what was decided for it (shown or not),
+        // so windows with different settings leave each other's lines alone. A line shown earlier goes when the request ends.
+        const ask = this.options.mirrorRequests;
+        const mirror = ask === undefined ? true : this.requestedHere.has(entry) ? ask() : entry.shown !== undefined;
+        const line = mirror ? (entry.requested?.reason ?? '').replace(/\s+/g, ' ').trim() : '';
         if (line.length > 0) {
-            if (raw.error !== line) { raw.error = line; }
-            entry.shown = line;
+            // The line is the service's only when it writes it, or wrote the one there before; a line of the same text the user typed stays theirs.
+            if (raw.error !== line) {
+                raw.error = line;
+                entry.shown = line;
+            } else if (entry.shown !== undefined) {
+                entry.shown = line;
+            }
         } else if (entry.shown !== undefined) {
             if (raw.error === entry.shown) { delete raw.error; }
             delete entry.shown;
@@ -854,8 +973,13 @@ export class EmulatedDocumentService implements DocumentService {
 
     private saveProject(solution: string, inventory: ProjectInventory): void {
         const file = projectInventoryFile(solution);
+        // A project .cmsis that is a link to the user's folder is the user's folder too. The service's root is that folder
+        // (~/.cmsis) wherever the extension builds it; a test's root keeps the test out of the developer's home.
         if (path.resolve(file) === path.join(os.homedir(), '.cmsis', 'docs.yml') || path.resolve(file) === path.resolve(this.inventoryFile)) {
             throw new Error(`${file} is the user's inventory; a csolution in the home folder cannot keep project documents`);
+        }
+        if (process.platform !== 'win32' && sameFolder(path.dirname(file), path.dirname(this.inventoryFile))) {
+            throw new Error(`${file} is the user's inventory through a link of the project's .cmsis; it cannot keep project documents`);
         }
         if (inventory.foreign) {
             throw new Error(`${inventory.foreign}; it is not changed`);
@@ -1274,13 +1398,17 @@ export class EmulatedDocumentService implements DocumentService {
         const forProject = solution !== undefined;
         // What to delete once the inventory is written: a folder that held only this copy, else the copy alone.
         const copies = new Map<string, boolean>();
+        // This machine's copy of the project's document, which the state names.
+        let projectCopy: string | undefined;
         const dropped = await this.changeUser((user) => {
             const project = solution ? projectInventoryFile(solution) : undefined;
             const before = user.docs.length + user.orphans.length + user.projectState.length;
             if (!forProject) {
                 for (const entry of user.docs.filter((e) => same(e, parent, name))) {
                     if (entry.path !== undefined && this.managed(entry.path)) {
-                        const folder = this.ownFolder(user, entry.name, entry.path);
+                        // A folder that a link leads out of the store to holds more than the copy: only the copy goes.
+                        const own = this.ownFolder(user, entry.name, entry.path);
+                        const folder = own !== undefined && this.removableFolder(own, entry.path) ? own : undefined;
                         copies.set(folder ?? entry.path, folder !== undefined);
                     }
                     this.withdraw(user.main, entry);
@@ -1288,6 +1416,7 @@ export class EmulatedDocumentService implements DocumentService {
                 user.docs = user.docs.filter((e) => !same(e, parent, name));
                 user.orphans = user.orphans.filter((e) => !same(e, parent, name));
             }
+            projectCopy = user.projectState.find((s) => s.project === project && same(s, parent, name))?.path;
             user.projectState = user.projectState.filter((s) => !(s.project === project && same(s, parent, name)));
             return user.docs.length + user.orphans.length + user.projectState.length !== before;
         });
@@ -1297,7 +1426,19 @@ export class EmulatedDocumentService implements DocumentService {
             fs.rmSync(target, { recursive: folder, force: true });
         }
         if (solution !== undefined) {
-            fs.rmSync(this.projectCopyDir(parent, name, projectInventoryFile(solution)), { recursive: true, force: true });
+            // The project's copy folder is the service's; one that a link leads out of the store to may hold more: only the copy goes.
+            const dir = this.projectCopyDir(parent, name, projectInventoryFile(solution));
+            let link = false;
+            try {
+                link = fs.lstatSync(dir).isSymbolicLink();
+            } catch {
+                // Not there.
+            }
+            if (link || this.inStore(dir)) {
+                fs.rmSync(dir, { recursive: true, force: true });
+            } else if (projectCopy !== undefined && path.dirname(path.resolve(projectCopy)) === path.resolve(dir)) {
+                fs.rmSync(projectCopy, { force: true });
+            }
         }
         return removed;
     }
@@ -1311,6 +1452,7 @@ export class EmulatedDocumentService implements DocumentService {
             await this.addDocument(parent, name, { ...(request.title ? { title: request.title } : {}) });
         }
         await this.update(parent, name, solution, (entry) => {
+            this.requestedHere.add(entry);
             entry.requested = { by: request.by, reason: request.reason, at: this.now().toISOString() };
             if (request.error) { entry.error = request.error; }
         });

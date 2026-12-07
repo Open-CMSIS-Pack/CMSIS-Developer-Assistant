@@ -311,6 +311,41 @@ export const directPdfResolver: DocResolver = {
     },
 };
 
+/** How many bytes the ranged GET of a direct link asks for and reads. */
+const PEEK_BYTES = 1024;
+
+/**
+ * The size of the whole file a GET answer announces: the total of a
+ * `Content-Range` (206), else the `Content-Length` of a full answer (200).
+ * Undefined when the answer names none.
+ */
+function announcedTotal(res: Response): number | undefined {
+    const range = /\/(\d+)\s*$/.exec(res.headers.get('content-range') ?? '');
+    if (range) { return Number(range[1]); }
+    if (res.status === 206) { return undefined; }
+    const length = res.headers.get('content-length');
+    return length !== null && /^\d+$/.test(length.trim()) ? Number(length) : undefined;
+}
+
+/** At most `limit` bytes of the body; the rest of the stream is cancelled, never buffered. */
+async function firstBytes(res: Response, limit: number): Promise<Buffer> {
+    if (!res.body) { return Buffer.alloc(0); }
+    const reader = res.body.getReader();
+    const chunks: Buffer[] = [];
+    let got = 0;
+    try {
+        while (got < limit) {
+            const { done, value } = await reader.read();
+            if (done) { break; }
+            chunks.push(Buffer.from(value));
+            got += value.byteLength;
+        }
+    } finally {
+        void reader.cancel().catch(() => undefined);
+    }
+    return Buffer.concat(chunks).subarray(0, limit);
+}
+
 /** A direct PDF link: HEAD first, else the first bytes of a ranged GET, decide whether it is a PDF the size limit allows. */
 async function resolveDirect(url: string, doc: DocRef, ctx: ResolveContext): Promise<ResolveResult> {
     const filename = path.basename(new URL(url).pathname) || 'document.pdf';
@@ -335,10 +370,16 @@ async function resolveDirect(url: string, doc: DocRef, ctx: ResolveContext): Pro
     }
     // No usable HEAD: peek at the first bytes.
     try {
-        const res = await fetchGuarded(url, { headers: headers(ctx, 'application/pdf,*/*', { Range: 'bytes=0-1023' }), signal: signal(ctx) }, ctx);
+        const res = await fetchGuarded(url, { headers: headers(ctx, 'application/pdf,*/*', { Range: `bytes=0-${PEEK_BYTES - 1}` }), signal: signal(ctx) }, ctx);
         if (!res.ok) { return { error: `${url} answered HTTP ${res.status}` }; }
         const type = (res.headers.get('content-type') ?? '').toLowerCase();
-        const buf = Buffer.from(await res.arrayBuffer());
+        // A server that ignores Range sends the whole file: its size is checked, and only the first bytes are read.
+        const total = announcedTotal(res);
+        if (total !== undefined && total > ctx.maxBytes) {
+            void res.body?.cancel().catch(() => undefined);
+            return { error: `${url} is ${(total / 1024 / 1024).toFixed(0)} MB, above the maxPdfMb limit` };
+        }
+        const buf = await firstBytes(res, PEEK_BYTES);
         if (buf.subarray(0, 5).toString('latin1') === '%PDF-') { return ok(); }
         if (type.includes('text/html') || buf.subarray(0, 512).toString('latin1').toLowerCase().includes('<html')) {
             return { error: `${url} is a web page, not a PDF — open the link in a browser and download the PDF into the workspace docs folder` };

@@ -58,7 +58,7 @@ Each window keeps `window-<pid>.json` in a directory under `os.tmpdir()`: the
 control port and token, the workspace folders, the window name, whether a
 debug session is active and with which configuration, the CMSIS solution
 path when the CMSIS Solution extension reports one (its `getSolutionFile`
-command, asked only while that extension is active, since running it would
+getter of API version 3, asked only while that extension is active, since asking would
 activate it; a changed answer is published at once, and the window's
 `get_session_status` falls back to it when its own question stalls), and its role (`router`
 or `worker`; windows of 2.5.0 and earlier write none). Since 2.5.1 it also
@@ -188,15 +188,20 @@ window runs the command.
 CMSIS Solution opens the project it created in the window that created it,
 and only such a window stays as it is. Without one the call goes where
 `open_solution` would, and the worker refuses a window that would lose its
-folder; nothing is followed afterwards. `cmsis_query` reads CMSIS Solution's
-catalog, which every window answers alike, so it takes the ladder and, where
-the ladder would refuse a tie, the router's own window
-(`resolveAnyWindow()`, which `open_solution` uses for its tie too).
+folder; nothing is followed afterwards. `cmsis_query` of the catalog
+(boards, devices, examples, debuggers, all or installed packs) is answered
+alike by every window, so it takes the ladder and, where the ladder would
+refuse a tie, the router's own window (`resolveAnyWindow()`, which
+`open_solution` uses for its tie too), and the reply then names that window
+(`withQueryWindow()`); the packs a context uses or misses,
+the toolchains and the environment are one window's, so they take the ladder
+and its refusal (`describesWindow()`, `resolveForWindowQuery()`), whose ways
+to choose program no board: a pin, or `cmsis_action status` with `window`.
 `serial_list_ports` goes the same way: the serial ports belong to the
 machine, and every window lists the same ones. Since 2.9.6 its last line is
 the state of the port the answering window owns, and the call restarts that
 port's idle time: for a session with a target that is the target's window,
-which is the port the session opened; on a tie it is the router's own
+whose port is the session's only if the session opened it there; on a tie it is the router's own
 window, whose port may be none of the session's, where the separate
 `serial_status` was refused. The list is worth more than a refusal there,
 and the line names the path and the holder. The other serial tools keep
@@ -229,8 +234,8 @@ keep refusing the tie: their manuals belong to one window's target.
 
 The source ops (`source_find`, `source_get`) take the ladder like the
 build-artefact ops, with one addition for a symbol id. An id is a place,
-`name@path:line:column`, with the path relative to the solution folder of
-the window that wrote it: it names no window, and read in another window it
+`name@path:line:column`, with the path relative to the first workspace
+folder of the window that wrote it: it names no window, and read in another window it
 would be a place in another project. A pinned session shows it: an absolute
 `fileFullPath` sends `source_find` to the file's window, and the pin would
 take the `source_get` with the id from that answer. So every session

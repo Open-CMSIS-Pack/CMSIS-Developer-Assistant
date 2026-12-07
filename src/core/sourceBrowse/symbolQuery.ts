@@ -35,7 +35,7 @@
 
 import { fileURLToPath } from 'url';
 import type { Clock } from '../solutionApi';
-import { ToolError } from '../toolResult';
+import { Refusal } from '../toolResult';
 import { HoverParts, parseHover } from './hoverText';
 import {
     DocumentSymbol, Hover, Location, OpenedDocument, Position, SourceIndex, SymbolDetails, SymbolInformation, contains, isUnknownDocument,
@@ -106,7 +106,8 @@ export class Lookup {
         readonly index: SourceIndex,
         private readonly clock: Clock,
         readonly deadline: number,
-        private readonly readText: (file: string) => Promise<string | undefined>,
+        /** The text of a file; with `maxChars`, of a file larger than that, only as far as `readTextWithin` reads it. */
+        private readonly readText: (file: string, maxChars?: number) => Promise<string | undefined>,
         /** A path as the roots spell it: symbolic links resolved. */
         readonly canonical: (file: string) => string = (file) => file,
     ) { }
@@ -137,6 +138,19 @@ export class Lookup {
             this.texts.set(file, read);
         }
         return read;
+    }
+
+    /**
+     * The lines of `file` as `lines` has them, but of a file this call has
+     * neither opened nor read yet only as far as a search with `maxChars`
+     * characters left reads it. The text is not kept for the call: it may be
+     * cut, and a later quote of the file reads it whole, as `lines` does.
+     */
+    linesWithin(file: string, maxChars: number): Promise<string[] | undefined> {
+        if (this.texts.has(file) || this.documents.has(file)) {
+            return this.lines(file);
+        }
+        return this.readText(file, maxChars).then((text) => text?.split(/\r?\n/), () => undefined);
     }
 
     /** A request the server may refuse because it has not heard of the document yet: repeated with a growing pause. */
@@ -402,21 +416,56 @@ export async function placeOfUseSite(lookup: Lookup, file: string, line: number,
     if (name !== undefined) {
         const lines = (await lookup.document(file)).text.split(/\r?\n/);
         if (line >= lines.length) {
-            throw new ToolError('INVALID_ARGUMENT', `${shown} has ${lines.length} lines; line ${line + 1} is past its end.`);
+            throw new Refusal('INVALID_ARGUMENT', `${shown} has ${lines.length} lines; line ${line + 1} is past its end.`);
         }
         const found = findNear(lines, line, name, NEAR_LINES);
         if (found === undefined) {
-            throw new ToolError('INVALID_ARGUMENT', `'${unqualified(name)}' does not stand on line ${line + 1} of ${shown}, nor within ${NEAR_LINES} lines of it.`,
+            throw new Refusal('INVALID_ARGUMENT', `'${unqualified(name)}' does not stand on line ${line + 1} of ${shown}, nor within ${NEAR_LINES} lines of it.`,
                 'Pass the line of a use of the name, or the name alone.');
         }
-        return { file, position: found };
+        if (!isQualified(name)) {
+            return { file, position: found };
+        }
+        // For a qualified name the nearest place counts only where clangd says the symbol there is the one of that scope.
+        return qualifiedNear(lookup, file, lines, line, name, shown);
     }
     const enclosing = enclosingSymbol(await outlineOf(lookup, file), line);
     if (enclosing === undefined) {
-        throw new ToolError('INVALID_ARGUMENT', `Line ${line + 1} of ${shown} lies in no function or type.`,
+        throw new Refusal('INVALID_ARGUMENT', `Line ${line + 1} of ${shown} lies in no function or type.`,
             'Pass name with the line to ask about a symbol used there, or fileFullPath alone for the outline of the file.');
     }
     return { file, position: enclosing.selectionRange.start };
+}
+
+/**
+ * The place nearest `line`, within {@link NEAR_LINES}, where the symbol of
+ * the qualified `name` stands; the nearer line first, as `findNear` goes.
+ * The refusal of `placeInFile` when the name stands there only as another
+ * scope's.
+ */
+async function qualifiedNear(lookup: Lookup, file: string, lines: readonly string[], line: number, name: string, shown: string): Promise<FilePlace> {
+    const word = unqualified(name);
+    let tried = 0;
+    for (let distance = 0; distance <= NEAR_LINES; distance++) {
+        for (const candidate of distance === 0 ? [line] : [line - distance, line + distance]) {
+            if (candidate < 0 || candidate >= lines.length) {
+                continue;
+            }
+            for (const character of occurrences(lines[candidate], word)) {
+                if (tried >= QUALIFIED_TRIES || !lookup.hasTime(TIME_LEFT_MS)) {
+                    break;
+                }
+                tried++;
+                const place = { file, position: { line: candidate, character } };
+                const found = await describeAt(lookup, place).catch(() => undefined);
+                if (found !== undefined && isSymbolNamed(found, name)) {
+                    return place;
+                }
+            }
+        }
+    }
+    throw new Refusal('INVALID_ARGUMENT', `'${name}' does not stand in ${shown}: where '${word}' stands there, it is the name of another scope.`,
+        `Pass ${word} alone with fileFullPath for the first one in the file, or the qualified name alone to look it up in the index.`);
 }
 
 /**
@@ -456,10 +505,10 @@ export async function placeInFile(lookup: Lookup, file: string, name: string, sh
         }
     }
     if (tried > 0) {
-        throw new ToolError('INVALID_ARGUMENT', `'${name}' does not stand in ${shown}: where '${word}' stands there, it is the name of another scope.`,
+        throw new Refusal('INVALID_ARGUMENT', `'${name}' does not stand in ${shown}: where '${word}' stands there, it is the name of another scope.`,
             `Pass ${word} alone with fileFullPath for the first one in the file, or the qualified name alone to look it up in the index.`);
     }
-    throw new ToolError('INVALID_ARGUMENT', `'${word}' does not stand in ${shown}.`, 'Pass the name alone to look it up in the index.');
+    throw new Refusal('INVALID_ARGUMENT', `'${word}' does not stand in ${shown}.`, 'Pass the name alone to look it up in the index.');
 }
 
 /** A rough test for a column that lies in a comment or a string: enough to skip most false use sites. */
@@ -510,7 +559,8 @@ export async function searchUseSites(lookup: Lookup, units: readonly string[], n
         if (found.length >= limits.places || files >= limits.files || characters >= limits.characters || !lookup.hasTime(TIME_LEFT_MS)) {
             break;
         }
-        const lines = await lookup.lines(unit);
+        // Only as much of a file as the characters left can scan: one huge generated unit is not read whole.
+        const lines = await lookup.linesWithin(unit, limits.characters - characters);
         files++;
         if (lines === undefined) {
             continue;

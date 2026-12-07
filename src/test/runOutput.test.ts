@@ -26,7 +26,8 @@ import {
     TerminalOutput,
     terminalLines,
 } from '../core/runOutput';
-import { attachRunOutput, KEPT_RUNS, MATCH_WINDOW_MS, OUTPUT_SETTLE_MS, RunOutputCapture, runOutputOf, runOutputsOf } from '../runOutputCapture';
+import { attachRunOutput, KEPT_RUNS, MATCH_WINDOW_MS, OUTPUT_SETTLE_MS, RunOutputCapture, runOutputOf, runOutputsOf, ShellExecutionLike, ShellExecutionSource } from '../runOutputCapture';
+import { logger } from '../utils/logger';
 import { FakeShell, FakeTasks, FixtureTask, ManualClock, settle } from './cmsisTaskFixtures';
 
 /**
@@ -187,6 +188,27 @@ suite('CMSIS Run output', () => {
             assert.strictEqual(view?.lines[view.lines.length - 1], 'late line', 'what arrives after the task\'s end is part of it');
         });
 
+        test('pairing a Run logs no part of its command line, which may hold a resolved secret', async () => {
+            const { tasks, tracker, shell, capture } = world();
+            const words = [...FVP_WORDS, '--token', 'SECRET123'];
+            const messages: string[] = [];
+            const spied = logger as unknown as { debug: (message: string, detail?: unknown) => void };
+            const debug = spied.debug;
+            spied.debug = (message: string, detail?: unknown) => {
+                messages.push(`${message} ${String(detail ?? '')}`);
+            };
+            try {
+                shell.start(words.join(' '));
+                tasks.start(tasks.execution(runTask(words)));
+                await settle();
+                assert.ok(capture.outputOf(tracker.liveExecutions()[0].key), 'the Run was paired');
+            } finally {
+                spied.debug = debug;
+            }
+            assert.ok(messages.length > 0, 'the pairing was logged');
+            assert.deepStrictEqual(messages.filter((message) => message.includes('SECRET123') || message.includes('FVP_Corstone')), []);
+        });
+
         test('the terminal command that starts just after its CMSIS Run is paired too; another command is not', async () => {
             const { tasks, clock, tracker, shell, capture } = world();
             const unrelated = shell.start('npm run watch');
@@ -271,6 +293,103 @@ suite('CMSIS Run output', () => {
             attached.dispose();
             assert.strictEqual(runOutputOf(tracker), undefined);
             assert.strictEqual(shell.listenerCount(), 0, 'dispose drops the subscription');
+        });
+
+        test('a reply with less time left than the settlement grace waits only that long for an ended Run\'s output', async () => {
+            const tasks = new FakeTasks();
+            const clock = new ManualClock(1_000);
+            const tracker = new CmsisJobTracker(tasks, clock);
+            const shell = new FakeShell();
+            const attached = attachRunOutput(tracker, shell, clock);
+            const job = tracker.begin('run', undefined);
+            const command = shell.start(FVP_COMMAND_LINE);
+            const run = tasks.start(tasks.execution(runTask(FVP_WORDS)));
+            command.write('partial\r\n');
+            tasks.finish(run, 0);
+            const settled = tracker.job(job.id) ?? job;
+            const began = clock.now();
+            let answered = false;
+            const pending = runOutputsOf(tracker, [settled], began, 100).then((outputs) => {
+                answered = true;
+                return outputs;
+            });
+            clock.advance(began + 99);
+            await settle();
+            assert.strictEqual(answered, false, 'the caller\'s 100 ms have not passed');
+            clock.advance(began + 100);
+            await settle();
+            assert.strictEqual(answered, true, 'the reply came when the caller\'s 100 ms were up');
+            const outputs = await pending;
+            const runExecution = settled.executions.find((execution) => execution.role === 'run');
+            assert.ok(runExecution);
+            const output = outputs?.(runExecution);
+            assert.ok(100 < OUTPUT_SETTLE_MS, 'the caller\'s wait is the shorter one');
+            assert.strictEqual(output?.complete, false, 'given up after the caller\'s 100 ms, not after OUTPUT_SETTLE_MS');
+            assert.deepStrictEqual(output?.view(5, 100).lines, ['partial']);
+            command.end();
+            await settle();
+            attached.dispose();
+        });
+
+        /** A terminal command that prints without end; it ends after `cap` chunks so that a reader that never stops cannot hang the suite. */
+        function endless(cap: number): { execution: ShellExecutionLike; pulled: () => number; returned: () => boolean; drained: () => Promise<void> } {
+            let pulled = 0;
+            let returned = false;
+            const stream: AsyncIterable<string> = {
+                [Symbol.asyncIterator]: () => ({
+                    next: async (): Promise<IteratorResult<string>> => {
+                        pulled++;
+                        await new Promise<void>((resolve) => setImmediate(resolve));
+                        return pulled > cap ? { value: undefined, done: true } : { value: 'compiled\r\n', done: false };
+                    },
+                    return: async (): Promise<IteratorResult<string>> => {
+                        returned = true;
+                        return { value: undefined, done: true };
+                    },
+                }),
+            };
+            const drained = async (): Promise<void> => {
+                while (!returned && pulled <= cap) {
+                    await new Promise<void>((resolve) => setImmediate(resolve));
+                }
+            };
+            return { execution: { commandLine: { value: 'npm run watch' }, read: () => stream }, pulled: () => pulled, returned: () => returned, drained };
+        }
+
+        /** A capture over a source of its own, and the way to start a command in it. */
+        function captureOf(): { clock: ManualClock; capture: RunOutputCapture; start: (execution: ShellExecutionLike) => void } {
+            const tasks = new FakeTasks();
+            const clock = new ManualClock(1_000);
+            let started: ((event: { execution: ShellExecutionLike }) => unknown) | undefined;
+            const source: ShellExecutionSource = {
+                onDidStartTerminalShellExecution: (listener) => {
+                    started = listener;
+                    return { dispose: () => undefined };
+                },
+            };
+            const capture = new RunOutputCapture(new CmsisJobTracker(tasks, clock), source, clock);
+            return { clock, capture, start: (execution) => started?.({ execution }) };
+        }
+
+        test('a terminal command no Run claimed is no longer read once the window has passed', async () => {
+            const { clock, start } = captureOf();
+            const command = endless(500);
+            start(command.execution);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            clock.advance(clock.now() + MATCH_WINDOW_MS + 1);
+            await command.drained();
+            assert.strictEqual(command.returned(), true, `read to its end instead (${command.pulled()} chunks)`);
+            assert.ok(command.pulled() < 500);
+        });
+
+        test('dispose stops the reading of every terminal command', async () => {
+            const { capture, start } = captureOf();
+            const command = endless(500);
+            start(command.execution);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            capture.dispose();
+            await command.drained();
+            assert.strictEqual(command.returned(), true, `read to its end instead (${command.pulled()} chunks)`);
         });
     });
 });

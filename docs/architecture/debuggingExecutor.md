@@ -38,8 +38,14 @@ With every DAP request in one class, all of them follow the same rules:
 `resolveActiveSession()` (`src/utils/sessionStateTracker.ts`) picks the
 session: the one VS Code has focused, else the most recently started live
 session, since multi-core `gdbtarget` launches often leave none focused.
-Thread and frame ids come from VS Code's focused stack item; they are not
-checked against the chosen session.
+The thread id of run control and the call stack comes from VS Code's
+focused stack item when it belongs to the chosen session, and is 1 when
+nothing is focused (`focusedThreadId()` in `src/executor/common.ts`). On a
+multi-core launch the focus may sit on another core's session, whose thread
+ids mean nothing to the chosen one; the thread is then the last one the
+chosen session's `stopped` or `continued` events named, unless a DAP
+`thread` event reported that thread exited, else 1. Frame ids still come
+from the focused stack item, whichever session it belongs to.
 
 Whether a target is halted is decided by the DAP `stopped` and `continued`
 events, which the tracker registered at activation records for every

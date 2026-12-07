@@ -419,19 +419,28 @@ function itemTitle(item) {
     return typeof item === 'string' ? item : item?.title;
 }
 
+/**
+ * The answer of a scenario that leaves a notification open: nobody clicks a
+ * button and nobody closes it, as when a toast fades into the notification
+ * centre. VS Code settles the promise of a message only when it is closed.
+ */
+const LEFT_OPEN = Symbol('left open');
+
 function messageFn(kind) {
     return (message, ...rest) => {
         let options;
         if (rest.length > 0 && rest[0] && typeof rest[0] === 'object' && !('title' in rest[0])) { options = rest.shift(); }
         const items = rest;
         const answer = val(S.ui.message, { kind, message, items: items.map(itemTitle) });
+        const open = answer === LEFT_OPEN;
         const chosen = typeof answer === 'number' ? items[answer] : undefined;
         emit({
             ev: kind, message,
             ...(options ? { options: explicit(options) } : {}),
-            ...(items.length > 0 ? { items: items.map(itemTitle), answer: chosen === undefined ? '<dismissed>' : itemTitle(chosen) } : {}),
+            ...(items.length > 0 ? { items: items.map(itemTitle) } : {}),
+            ...(open ? { answer: '<left open>' } : items.length > 0 ? { answer: chosen === undefined ? '<dismissed>' : itemTitle(chosen) } : {}),
         });
-        return Promise.resolve(chosen);
+        return open ? new Promise(() => {}) : Promise.resolve(chosen);
     };
 }
 
@@ -588,6 +597,15 @@ const api = {
     Range: class Range {
         constructor(startLine, startCharacter, endLine, endCharacter) { Object.assign(this, { startLine, startCharacter, endLine, endCharacter }); }
     },
+    RelativePattern: class RelativePattern {
+        constructor(base, pattern) {
+            this.baseUri = typeof base === 'string' ? fileUri(base) : (base.uri ?? base);
+            this.base = this.baseUri.fsPath;
+            this.pattern = pattern;
+        }
+        /** In the record, and in the names of the events of a watcher made from it. */
+        toString() { return `${this.baseUri.path}/${this.pattern}`; }
+    },
     Diagnostic: class Diagnostic {
         constructor(range, message, severity) { Object.assign(this, { range, message, severity }); }
     },
@@ -618,6 +636,9 @@ const api = {
     },
     window: {
         activeTextEditor: undefined,
+        /** Focused unless a scenario takes the focus away (`S.focused = false`). */
+        get state() { return { focused: S.focused !== false, active: S.focused !== false }; },
+        onDidChangeWindowState: event('window.onDidChangeWindowState'),
         showInformationMessage: messageFn('info'),
         showWarningMessage: messageFn('warning'),
         showErrorMessage: messageFn('error'),
@@ -775,6 +796,8 @@ const AGENT_FILES = {
     'cursor': 'home/.cursor/mcp.json',
     'codex': 'home/.codex/config.toml',
     'kimi-code': 'home/.kimi-code/mcp.json',
+    'kilo': 'home/.config/kilo/kilo.jsonc',
+    'gemini-cli': 'home/.gemini/settings.json',
     'claude-code': 'home/.claude.json',
     'claude-desktop': 'home/Library/Application Support/Claude/claude_desktop_config.json',
 };
@@ -940,6 +963,8 @@ function makeFolder(w, spec, index) {
 /** A globalState value for the record; a timestamp taken from the clock during the run is masked. */
 function stateShown(v) {
     if (typeof v === 'number' && Math.abs(v - Date.now()) < 3_600_000) { return '<Date.now()>'; }
+    // The state of a folder's knowledge units ends with the time of their newest file.
+    if (typeof v === 'string' && /^(missing|stale|current)\|[\d.]+$/.test(v)) { return v.replace(/\|.*$/, '|<newest>'); }
     return u(v);
 }
 
@@ -1583,6 +1608,14 @@ function agentScenarios() {
                 'claude-desktop': json({ mcpServers: { [KEY]: { command: 'npx', args: ['-y', 'mcp-remote', 'http://localhost:9999/mcp'] } } }),
                 'antigravity': '{\n  // JSONC\n  "mcpServers": {"cmsis-debugmcp": {"url": "http://localhost:3001/sse"}}\n}\n',
                 'codex': 'model = "o3"\n\n[mcp_servers.cmsis-debugmcp]\nurl = "http://localhost:3001/sse"\nstartup_timeout_sec = 30\n\n[mcp_servers.cmsis-debugmcp.env]\nX = "1"\n\n[mcp_servers.other]\nurl = "http://other/mcp"\n',
+            }),
+            run: migrate(),
+        },
+        {
+            id: 'agents/migrate-jsonc-readers', about: 'the commented files of Kilo Code and Gemini CLI, the agents that read comments, are migrated and keep their comments',
+            seed: agentSeeds({
+                'kilo': '{\n  // mine\n  "mcp": {\n    "cmsis-developer-assistant": { "type": "remote", "url": "http://localhost:9999/mcp", "enabled": true, "oauth": false, "timeout": 630000 },\n  },\n}\n',
+                'gemini-cli': '{\n  // mine\n  "mcpServers": {\n    "cmsis-developer-assistant": { "httpUrl": "http://localhost:9999/mcp", "timeout": 630000 },\n  },\n}\n',
             }),
             run: migrate(),
         },
@@ -2259,31 +2292,35 @@ async function drain(rounds = 8) {
 
 const KNOWLEDGE_UNIT = (id, extra = '') => `---\nid: ${id}\ntype: concept\ntitle: "Unit ${id}"\nsummary: A short summary.\nstatus: draft\nlicense: Apache-2.0\n${extra}---\n\n## Text\n\nSome text.\n`;
 
+/** The units and the info rows of an index, without the builder's version. */
+function indexSummary(db) {
+    const { DatabaseSync } = require('node:sqlite');
+    const open = new DatabaseSync(db, { readOnly: true });
+    try {
+        return {
+            units: open.prepare("SELECT id FROM nodes WHERE kind = 'knowledge' ORDER BY id").all().map((r) => r.id),
+            info: Object.fromEntries(open.prepare("SELECT key, value FROM info WHERE key NOT IN ('builder_version')").all().map((r) => [r.key, r.value])),
+        };
+    } finally {
+        open.close();
+    }
+}
+
 function workspaceKnowledgeScenarios() {
-    const unitsWatch = 'fileSystemWatcher.onDidChange:**/.cmsis/units/**';
+    const unitsWatch = 'fileSystemWatcher.onDidChange:**/.cmsis/kb/**';
+    const USER_COMMAND = 'cmsis-developer-assistant.buildUserKnowledgeIndex';
     return [{
         id: 'knowledge/workspace-index', about: 'units without an index: asked once, Build Index writes it; a changed unit: asked again, Not Now holds; a broken unit: the command reports it in the Problems view and keeps the index',
         folders: [{ name: 'proj' }, { name: 'plain' }],
         seed: {
-            'proj/.cmsis/units/concept-a.md': KNOWLEDGE_UNIT('concept-a'),
-            'proj/.cmsis/units/sub/concept-b.md': KNOWLEDGE_UNIT('concept-b', 'requires: [concept-a]\n'),
+            'proj/.cmsis/kb/concept-a.md': KNOWLEDGE_UNIT('concept-a'),
+            'proj/.cmsis/kb/sub/concept-b.md': KNOWLEDGE_UNIT('concept-b', 'requires: [concept-a]\n'),
         },
         ui: { message: (ev) => (/but no index/.test(ev.message) ? 0 : /older than its units/.test(ev.message) ? 1 : undefined) },
         run: async (h) => {
             const WK = load('workspaceKnowledge.js');
             const index = h.path('proj/.cmsis/knowledge.db');
-            const unitsOf = (db) => {
-                const { DatabaseSync } = require('node:sqlite');
-                const open = new DatabaseSync(db, { readOnly: true });
-                try {
-                    return {
-                        units: open.prepare("SELECT id FROM nodes WHERE kind = 'knowledge' ORDER BY id").all().map((r) => r.id),
-                        info: Object.fromEntries(open.prepare("SELECT key, value FROM info WHERE key NOT IN ('builder_version')").all().map((r) => [r.key, r.value])),
-                    };
-                } finally {
-                    open.close();
-                }
-            };
+            const unitsOf = indexSummary;
             const out = {};
             const wk = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
             step('start: proj has units and no index, plain has no units');
@@ -2293,26 +2330,185 @@ function workspaceKnowledgeScenarios() {
 
             step('a unit changes: asked again, Not Now');
             const later = Date.now() / 1000 + 60;
-            fs.writeFileSync(h.path('proj/.cmsis/units/concept-a.md'), KNOWLEDGE_UNIT('concept-a', 'domain: project\n'));
-            fs.utimesSync(h.path('proj/.cmsis/units/concept-a.md'), later, later);
-            await fire(unitsWatch, fileUri(h.path('proj/.cmsis/units/concept-a.md')));
+            fs.writeFileSync(h.path('proj/.cmsis/kb/concept-a.md'), KNOWLEDGE_UNIT('concept-a', 'domain: project\n'));
+            fs.utimesSync(h.path('proj/.cmsis/kb/concept-a.md'), later, later);
+            await fire(unitsWatch, fileUri(h.path('proj/.cmsis/kb/concept-a.md')));
             await drain();
             step('the same event again, nothing changed: not asked');
-            await fire(unitsWatch, fileUri(h.path('proj/.cmsis/units/concept-a.md')));
+            await fire(unitsWatch, fileUri(h.path('proj/.cmsis/kb/concept-a.md')));
             await drain();
 
             step('command with a broken unit: reported, the index kept');
             const before = fs.readFileSync(index);
-            fs.writeFileSync(h.path('proj/.cmsis/units/proc-bad.md'), KNOWLEDGE_UNIT('proc-bad', 'runs: [csolution]\n'));
+            fs.writeFileSync(h.path('proj/.cmsis/kb/proc-bad.md'), KNOWLEDGE_UNIT('proc-bad', 'runs: [csolution]\n'));
             await runCommand('cmsis-developer-assistant.buildWorkspaceKnowledgeIndex');
             out.indexKept = fs.readFileSync(index).equals(before);
 
             step('command after the fix: built again, the problems cleared');
-            fs.rmSync(h.path('proj/.cmsis/units/proc-bad.md'));
+            fs.rmSync(h.path('proj/.cmsis/kb/proc-bad.md'));
             await runCommand('cmsis-developer-assistant.buildWorkspaceKnowledgeIndex');
             out.afterFix = unitsOf(index);
             wk.dispose();
             fs.rmSync(index); // a binary file, not for the record
+            return out;
+        },
+    }, {
+        id: 'knowledge/workspace-units-folder-of-the-previews', about: 'issue #164: a folder that still has .cmsis/units and no .cmsis/kb is told to rename it, once at the start and by the command; nothing is read or moved; after the rename the build is offered',
+        folders: [{ name: 'old' }],
+        seed: { 'old/.cmsis/units/concept-a.md': KNOWLEDGE_UNIT('concept-a') },
+        ui: { message: (ev) => (/but no index/.test(ev.message) ? 0 : undefined) },
+        run: async (h) => {
+            const WK = load('workspaceKnowledge.js');
+            const index = h.path('old/.cmsis/knowledge.db');
+            const wk = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
+            step('start: old has .cmsis/units only');
+            wk.start(h.ctx, true);
+            await drain();
+            step('the folder is checked again: not told twice');
+            await fire('workspace.onDidChangeWorkspaceFolders', { added: S.folders, removed: [] });
+            await drain();
+            await runCommand('cmsis-developer-assistant.buildWorkspaceKnowledgeIndex');
+            const out = { indexBeforeTheRename: fs.existsSync(index) };
+            step('the user renames the folder: the build is offered');
+            fs.renameSync(h.path('old/.cmsis/units'), h.path('old/.cmsis/kb'));
+            await fire('fileSystemWatcher.onDidCreate:**/.cmsis/kb/**', fileUri(h.path('old/.cmsis/kb/concept-a.md')));
+            await drain();
+            out.indexAfterTheRename = fs.existsSync(index);
+            wk.dispose();
+            fs.rmSync(index, { force: true }); // a binary file, not for the record
+            return out;
+        },
+    }, {
+        id: 'knowledge/workspace-index-open-notification', about: 'issue #163: the notification of a build that nobody answers or closes does not hold the next build back; every run of the command builds and reports',
+        folders: [{ name: 'proj' }],
+        seed: { 'proj/.cmsis/kb/proc-bad.md': KNOWLEDGE_UNIT('proc-bad', 'runs: [csolution]\n') },
+        ui: { message: () => LEFT_OPEN },
+        run: async (h) => {
+            const WK = load('workspaceKnowledge.js');
+            const index = h.path('proj/.cmsis/knowledge.db');
+            const wk = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
+            wk.start(h.ctx, false);
+            /** The command, and whether it came back: one that waits for the answer to its notification never does. */
+            const command = async () => ((await withTimeout(runCommand('cmsis-developer-assistant.buildWorkspaceKnowledgeIndex'), 1000))?.__timedOut ? '<still running>' : 'returned');
+            const out = {};
+            out.first = await command();
+            out.second = await command();
+            step('the unit fixed: built, with both earlier notifications still open');
+            fs.writeFileSync(h.path('proj/.cmsis/kb/proc-bad.md'), KNOWLEDGE_UNIT('proc-bad'));
+            out.third = await command();
+            out.indexWritten = fs.existsSync(index);
+            wk.dispose();
+            fs.rmSync(index, { force: true }); // a binary file, not for the record
+            return out;
+        },
+    }, {
+        id: 'knowledge/user-index', about: 'the user\'s own units in ~/.cmsis/kb: asked about like a workspace folder\'s, Build Index writes ~/.cmsis/knowledge.db; Build User Knowledge Index builds at any time; a broken unit is reported and the index kept; a workspace folder below the home folder keeps its entries in the Problems view; without units the command says where they go',
+        folders: [{ name: 'home/work' }],
+        seed: {
+            'home/.cmsis/kb/concept-mine.md': KNOWLEDGE_UNIT('concept-mine'),
+            'home/.cmsis/kb/tools/concept-probe.md': KNOWLEDGE_UNIT('concept-probe', 'requires: [concept-mine]\n'),
+            // No licence: one warning, so the workspace folder has an entry in the Problems view.
+            'home/work/.cmsis/kb/concept-w.md': KNOWLEDGE_UNIT('concept-w').replace('license: Apache-2.0\n', ''),
+        },
+        ui: { message: (ev) => (/(but|have) no index/.test(ev.message) ? 0 : undefined) },
+        run: async (h) => {
+            const WK = load('workspaceKnowledge.js');
+            const userIndex = h.path('home/.cmsis/knowledge.db');
+            const workIndex = h.path('home/work/.cmsis/knowledge.db');
+            const out = {};
+            const wk = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
+            step('start: the workspace folder below the home folder and the user\'s units are asked about and built');
+            wk.start(h.ctx, true);
+            await drain();
+            out.afterStart = { workspaceIndex: fs.existsSync(workIndex), userIndex: fs.existsSync(userIndex) ? indexSummary(userIndex) : '<no index>' };
+
+            step('the command for the user\'s units: built again, the entry of the workspace folder stays');
+            await runCommand(USER_COMMAND);
+
+            step('a broken unit of the user: reported, the index kept');
+            const before = fs.readFileSync(userIndex);
+            fs.writeFileSync(h.path('home/.cmsis/kb/proc-bad.md'), KNOWLEDGE_UNIT('proc-bad', 'runs: [csolution]\n'));
+            await runCommand(USER_COMMAND);
+            out.indexKept = fs.readFileSync(userIndex).equals(before);
+
+            step('the fix: built again, the user\'s entry cleared');
+            fs.rmSync(h.path('home/.cmsis/kb/proc-bad.md'));
+            await runCommand(USER_COMMAND);
+
+            step('no units: the command says where they go');
+            fs.rmSync(h.path('home/.cmsis/kb'), { recursive: true });
+            await runCommand(USER_COMMAND);
+            wk.dispose();
+            for (const index of [userIndex, workIndex]) { fs.rmSync(index, { force: true }); } // binary files, not for the record
+            return out;
+        },
+    }, {
+        id: 'knowledge/user-index-question', about: 'the question about the user\'s units is one for all windows: a window without the focus does not ask and asks when it gets the focus; Not Now is kept in globalState, so a second window does not ask; a changed unit is asked about once, by one of the two, and Build Index clears the record; a unit dated ahead of the clock is asked about once, though the index stays older than it',
+        seed: { 'home/.cmsis/kb/concept-mine.md': KNOWLEDGE_UNIT('concept-mine') },
+        ui: { message: (ev) => (/have no index/.test(ev.message) ? 1 : /older than the units/.test(ev.message) ? 0 : undefined) },
+        run: async (h) => {
+            const WK = load('workspaceKnowledge.js');
+            const userIndex = h.path('home/.cmsis/knowledge.db');
+            const unit = h.path('home/.cmsis/kb/concept-mine.md');
+            const userWatch = `fileSystemWatcher.onDidChange:${fileUri(h.path('home/.cmsis/kb')).path}/**`;
+            const focus = { focused: true, active: true };
+            const out = {};
+            const first = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
+            step('start without the focus: not asked');
+            S.focused = false;
+            first.start(h.ctx, true);
+            await drain();
+            step('the window gets the focus: asked, Not Now');
+            S.focused = true;
+            await fire('window.onDidChangeWindowState', focus);
+            await drain();
+            step('a second window starts, with the same globalState: not asked');
+            const second = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
+            second.start(h.ctx, true);
+            await drain();
+            step('the command builds the index all the same');
+            await runCommand(USER_COMMAND);
+            out.afterCommand = indexSummary(userIndex).units;
+            step('a unit changes: both windows see it, one asks; Build Index');
+            const earlier = Date.now() / 1000 - 120;
+            fs.utimesSync(userIndex, earlier, earlier);
+            fs.writeFileSync(unit, KNOWLEDGE_UNIT('concept-mine', 'domain: desk\n'));
+            await fire(userWatch, fileUri(unit));
+            await drain();
+            step('the focus comes back with nothing changed: not asked');
+            await fire('window.onDidChangeWindowState', focus);
+            await drain();
+            step('a unit dated ahead of the clock, as from another machine: asked once; the index stays older and is not offered again');
+            const ahead = Date.now() / 1000 + 600;
+            fs.writeFileSync(unit, KNOWLEDGE_UNIT('concept-mine', 'domain: bench\n'));
+            fs.utimesSync(unit, ahead, ahead);
+            await fire(userWatch, fileUri(unit));
+            await drain();
+            await fire('window.onDidChangeWindowState', focus);
+            await drain();
+            first.dispose();
+            second.dispose();
+            fs.rmSync(userIndex, { force: true }); // a binary file, not for the record
+            return out;
+        },
+    }, {
+        id: 'knowledge/home-folder-as-workspace-folder', about: 'the home folder opened as a workspace folder is the user\'s: asked in the words for the user\'s units, one folder for both commands',
+        folders: [{ name: 'home' }],
+        seed: { 'home/.cmsis/kb/concept-mine.md': KNOWLEDGE_UNIT('concept-mine') },
+        ui: { message: (ev) => (/have no index/.test(ev.message) ? 0 : undefined) },
+        run: async (h) => {
+            const WK = load('workspaceKnowledge.js');
+            const userIndex = h.path('home/.cmsis/knowledge.db');
+            const wk = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
+            wk.start(h.ctx, true);
+            await drain();
+            const out = { afterStart: fs.existsSync(userIndex) ? indexSummary(userIndex).units : '<no index>' };
+            step('the workspace command: the same folder');
+            await runCommand('cmsis-developer-assistant.buildWorkspaceKnowledgeIndex');
+            step('the user command: the same folder');
+            await runCommand(USER_COMMAND);
+            wk.dispose();
+            fs.rmSync(userIndex, { force: true }); // a binary file, not for the record
             return out;
         },
     }];

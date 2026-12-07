@@ -279,7 +279,7 @@ export const ACTIVATION_MS = 20_000;
 const API_METHODS: readonly (keyof SolutionApiV2)[] = ['getBoards', 'getDevices', 'getDraftProjects', 'createNewSolution'];
 /** The refusal hint for an extension without API version 3, or without a method of it. */
 export const V3_UPDATE_HINT = 'Ask the user to update the CMSIS Solution extension: this needs its API version 3, '
-    + 'which comes with a release after 1.72.0 (today only its nightly build).';
+    + 'which CMSIS Solution 1.74.0 and later offer.';
 
 /** What the CMSIS Solution data manager says when Arm's web catalog failed. */
 const WEB_FAILURE = /web service could not be reached/i;
@@ -451,7 +451,7 @@ export function solutionTooOldLine(handle: SolutionExtensionHandle | undefined):
         return undefined;
     }
     return `CMSIS Solution${versionText(handle)} is too old: it offers no API version ${SOLUTION_API_VERSION}, so cmsis_query and cmsis_action are refused `
-        + 'until the user updates it (a release after 1.72.0); only cmsis_action status, and open_solution for a folder that is not open yet, '
+        + 'until the user updates it (to 1.74.0 or later); only cmsis_action status, and open_solution for a folder that is not open yet, '
         + 'still answer. flash and the debugging, documentation and build-artefact tools work as before.';
 }
 
@@ -466,7 +466,7 @@ export function solutionTooOldNotice(handle: SolutionExtensionHandle | undefined
         return undefined;
     }
     return `the CMSIS Solution extension${versionText(handle)} is too old. Build, load, run and target selection by an agent `
-        + `(cmsis_action, cmsis_query) need its API version ${SOLUTION_API_VERSION}, which a release after 1.72.0 brings; `
+        + `(cmsis_action, cmsis_query) need its API version ${SOLUTION_API_VERSION}, which CMSIS Solution 1.74.0 and later offer; `
         + 'update CMSIS Solution to use them.';
 }
 
@@ -479,6 +479,18 @@ export function solutionTooOldRefusal(what: string, handle: SolutionExtensionHan
     return new ToolError('TOOL_DISABLED',
         `${what} not attempted: the CMSIS Solution extension${versionText(handle)} offers no API version ${SOLUTION_API_VERSION}, `
             + 'so its active solution and target cannot be read.',
+        V3_UPDATE_HINT);
+}
+
+/**
+ * The refusal of a call that needs the extension's active solution, for a
+ * CMSIS Solution that offers API version 3 without the getter `getter`:
+ * its answer cannot be read, which is not the same as no active solution.
+ */
+export function solutionGetterMissingRefusal(what: string, handle: SolutionExtensionHandle, getter: string): ToolError {
+    return new ToolError('TOOL_DISABLED',
+        `${what} not attempted: the CMSIS Solution extension${versionText(handle)} offers API version ${SOLUTION_API_VERSION} `
+            + `without ${getter}, so its active solution cannot be read.`,
         V3_UPDATE_HINT);
 }
 

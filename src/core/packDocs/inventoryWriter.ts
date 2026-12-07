@@ -92,11 +92,48 @@ function parsedEntry(data: unknown, parent: InventoryParent, name: string): Reco
 }
 
 /**
+ * A copy of parsed YAML in which every array and plain object is a new one,
+ * also where an alias makes two places share one; other values are cloned as
+ * `structuredClone` does. Undefined when an alias makes a cycle.
+ */
+function unshared(value: unknown, ancestors: Set<object>): unknown {
+    if (typeof value !== 'object' || value === null) {
+        return value;
+    }
+    const plain = Array.isArray(value) || Object.getPrototypeOf(value) === Object.prototype;
+    if (!plain) {
+        return structuredClone(value);
+    }
+    if (ancestors.has(value)) {
+        return undefined;
+    }
+    ancestors.add(value);
+    try {
+        const items: [string, unknown][] = [];
+        for (const [key, item] of Object.entries(value)) {
+            const copy = unshared(item, ancestors);
+            if (copy === undefined && item !== undefined) {
+                return undefined;
+            }
+            items.push([key, copy]);
+        }
+        return Array.isArray(value) ? items.map(([, item]) => item) : Object.fromEntries(items);
+    } finally {
+        ancestors.delete(value);
+    }
+}
+
+/**
  * `text` with the `error` of document `name` under `parent` set to `error`,
  * or removed when `error` is undefined; the reason when the entry is not
  * there or the text is not in the shape CMSIS Solution writes.
  */
 export function withInventoryError(text: string, parent: InventoryParent, name: string, error: string | undefined): { text: string } | { reason: string } {
+    // A file with CRLF line ends throughout is edited without the CRs and gets them back on every line.
+    if (text.includes('\r\n') && !/(^|[^\r])\n/.test(text)) {
+        const edit = withInventoryError(text.replace(/\r\n/g, '\n'), parent, name, error);
+        return 'text' in edit ? { text: edit.text.replace(/\n/g, '\r\n') } : edit;
+    }
     const lines = text.split('\n');
     const parentLine = lines.findIndex((line) => {
         const match = new RegExp(`^\\s*- ${parent.tag}:\\s*(.+)$`).exec(line);
@@ -157,7 +194,9 @@ export function withInventoryError(text: string, parent: InventoryParent, name: 
     } catch {
         return { reason: 'the edited inventory does not parse' };
     }
-    const expected = structuredClone(before);
+    // Setting: a copy without the sharing a YAML alias gives, so an edit that also shows under another device differs.
+    // Clearing compares as before, so an error already in a shared list can still be removed.
+    const expected = (error === undefined ? undefined : unshared(before, new Set())) ?? structuredClone(before);
     const entry = parsedEntry(expected, parent, name);
     if (entry === undefined) {
         return { reason: 'the entry was not found where the text has it' };
@@ -221,7 +260,17 @@ export function setInventoryError(file: string, parent: InventoryParent, name: s
         if (fs.readFileSync(file, 'utf-8') !== text) {
             return { written: false, reason: 'the inventory changed meanwhile' };
         }
-        fs.writeFileSync(temporary, edit.text, 'utf-8');
+        if (process.platform === 'win32') {
+            fs.writeFileSync(temporary, edit.text, 'utf-8');
+        } else {
+            // The new file keeps the old one's permission bits, never more than a plain write gives (the umask
+            // still applies): a docs.yml the user narrowed to 0600 stays 0600. A file of another owner gets a plain write's.
+            const stat = fs.statSync(file);
+            const mode = stat.uid === process.getuid?.() ? stat.mode & 0o666 : 0o666;
+            // A temporary file of this name left by a crashed process with the same pid.
+            fs.rmSync(temporary, { force: true });
+            fs.writeFileSync(temporary, edit.text, { encoding: 'utf-8', flag: 'wx', mode });
+        }
         fs.renameSync(temporary, file);
         return { written: true };
     } catch (caught) {

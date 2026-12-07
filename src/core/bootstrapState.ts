@@ -201,16 +201,31 @@ const MAX_DECLARED_TARGETS = 12;
  * known.
  */
 export function targetStatusLine(facts: TargetFacts): string | undefined {
-    const declared = [...new Set(facts.declared ?? [])];
-    if (facts.active === undefined && declared.length === 0) {
+    const listed = [...new Set(facts.declared ?? [])];
+    if (facts.active === undefined && listed.length === 0) {
         return undefined;
     }
+    const exact = exactSelector(listed);
+    const declared = listed.map(exact);
     const more = declared.length > MAX_DECLARED_TARGETS ? `, … ${declared.length - MAX_DECLARED_TARGETS} more` : '';
     const list = declared.length > 0 ? `declared: ${declared.slice(0, MAX_DECLARED_TARGETS).join(', ')}${more}` : '';
     if (facts.active === undefined) {
         return `Active target: none selected (${list})`;
     }
-    return list ? `Active target: ${facts.active} (${list})` : `Active target: ${facts.active}`;
+    const active = exact(facts.active);
+    return list ? `Active target: ${active} (${list})` : `Active target: ${active}`;
+}
+
+/**
+ * How a listed target set is written so that `cmsis_action` takes exactly it:
+ * CMSIS Solution lists the unnamed set of a type as the bare type, which
+ * `cmsis_action` takes as any set of that type; where the type also has named
+ * sets, the unnamed one is `type@`. Every other name is kept as listed.
+ */
+function exactSelector(listed: readonly string[]): (name: string) => string {
+    const named = new Set(listed.filter((name) => /@./.test(name)).map((name) => name.slice(0, name.indexOf('@'))));
+    const all = new Set(listed);
+    return (name) => (!name.includes('@') && named.has(name) && all.has(name) ? `${name}@` : name);
 }
 
 /** True for a `*.csolution.yml` or `*.csolution.yaml` path. */
@@ -334,6 +349,9 @@ export function strayDropInNote(
     const named = files.map((file) => paths.join(rootDropIn, file)).join(' and ');
     const one = files.length === 1;
     return `${named} ${one ? 'is' : 'are'} not read: CMSIS Solution merges .vscode.d drop-ins from the active csolution's own folder only, `
-        + `so ${one ? 'it belongs' : 'they belong'} in ${paths.join(own, '.vscode.d')}. Move ${one ? 'it' : 'them'} there; then cmsis_action refresh `
+        + `so ${one ? 'it belongs' : 'they belong'} in ${paths.join(own, '.vscode.d')}. If ${one ? 'it was' : 'they were'} written for this csolution, `
+        + `move ${one ? 'it' : 'them'} there, or merge `
+        + `${one ? 'it with the file of the same name already there; never overwrite that file' : 'them with the files of the same names already there; never overwrite those'}; `
+        + 'then cmsis_action refresh '
         + '(or the command Update Debug Tasks and Launch Configurations) merges the drop-in, provided the target set names a debugger.';
 }

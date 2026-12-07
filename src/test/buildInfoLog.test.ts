@@ -22,8 +22,10 @@
 
 import * as assert from 'assert';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { looksLikeBuildLog, parseBuildLog, readBuildLog, shortPath } from '../core/buildInfo/buildLog';
+import { resultLogHeader } from '../core/buildResult';
 import { BUILDINFO_FIXTURES } from './buildInfoElf.test';
 
 suite('buildInfo/buildLog', () => {
@@ -182,6 +184,39 @@ suite('buildInfo/buildLog', () => {
             ['error', 'cbuild', 'csolution', undefined, undefined, undefined, 'undefined variables in Blinky.cproject.yml: $Board-Layer$'],
         ]);
         assert.deepStrictEqual([s.errors, s.warnings, s.notes, s.ok], [6, 1, 0, false]);
+    });
+
+    test('unused-argument warnings fold over a per-file operand only: two headers given by -include stay two', () => {
+        const line = (option: string): string => `armclang: warning: argument unused during compilation: '${option}' [-Wunused-command-line-argument]`;
+        const s = parseBuildLog([line('-include board.h'), line('-include config.h'), line('-MF a.d'), line('-MF b.d')].join('\n'), 'b.log');
+        assert.deepStrictEqual(s.diagnostics.map((d) => [d.message, d.count]), [
+            ['argument unused during compilation: \'-include board.h\'', 1],
+            ['argument unused during compilation: \'-include config.h\'', 1],
+            ['argument unused during compilation: \'-MF …\'', 2],
+        ]);
+    });
+
+    test('a captured log whose cbuild exit code is not 0 is a failed build, also without a line the parser knows', () => {
+        const failed = parseBuildLog(resultLogHeader('CMSIS Build', 1) + 'segmentation fault\n', 'build-Debug.log');
+        assert.strictEqual(failed.ok, false);
+        const plain = parseBuildLog(resultLogHeader('CMSIS Build', 0) + 'nothing to say\n', 'build-Debug.log');
+        assert.strictEqual(plain.ok, undefined, 'exit 0 without a summary line says no more than before');
+    });
+
+    test('a non-zero exit code of the captured header wins over one context\'s success, also when only the tail of a large log is read', () => {
+        const mixed = resultLogHeader('CMSIS Build', 1) + 'Building context: Blinky.Debug+A\nninja: no work to do.\nBuilding context: Blinky.Debug+B\nsegmentation fault\n';
+        assert.strictEqual(parseBuildLog(mixed, 'build-Debug.log').ok, false, 'cbuild crashed in the second context');
+        const ok = resultLogHeader('CMSIS Build', 0) + 'ninja: no work to do.\n';
+        assert.strictEqual(parseBuildLog(ok, 'build-Debug.log').ok, true, 'exit 0 and a success line stay ok');
+
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cda-buildlog-'));
+        try {
+            const large = path.join(dir, 'build-Debug.log');
+            fs.writeFileSync(large, resultLogHeader('CMSIS Build', 1) + 'compiling a file\n'.repeat(2_000) + 'segmentation fault\n');
+            assert.strictEqual(readBuildLog(large, 4_096).ok, false, 'the header is read although only the tail is parsed');
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
     });
 
     test('looksLikeBuildLog and shortPath', () => {

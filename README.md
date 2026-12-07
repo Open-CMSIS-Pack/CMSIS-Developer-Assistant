@@ -64,11 +64,17 @@ project configuration.
 
 The extension helps configure supported coding agents, installs the
 `cmsis-help` entry skill, and provides the indexed knowledge base. Installed
-software packs can extend the knowledge base with target-specific content.
+software packs can extend the knowledge base with target-specific content, and
+you can add knowledge for a project or for yourself (see
+[Add your own knowledge](#add-your-own-knowledge)).
 GitHub Copilot in VS Code discovers the MCP server automatically.
 The integration has been tested with Codex, Claude Code, GitHub Copilot, and Kimi Code.
 Other agents that support MCP may also work; the Agent Skills format adds the
 `/cmsis-help` entry point.
+
+The extension does not include an AI model. The agent you choose brings the
+model: a hosted model, a model that runs on your machine, or a model behind
+your own gateway.
 
 ## Requirements
 
@@ -76,12 +82,15 @@ CMSIS Developer Assistant is free to use and works in combination with:
 
 - [CMSIS Solution](https://marketplace.visualstudio.com/items?itemName=Arm.cmsis-csolution) to
   create, configure, and build CMSIS solutions. VS Code installs it together
-  with the assistant, which names it as an extension dependency. A release
-  after 1.72.0 is needed: `cmsis_query` and `cmsis_action` use its API
+  with the assistant, which names it as an extension dependency. Version
+  1.74.0 or later is needed: `cmsis_query` and `cmsis_action` use its API
   version 3, and the assistant warns at start-up when the installed one is
   older.
 - [CMSIS Debugger](https://marketplace.visualstudio.com/items?itemName=Arm.vscode-cmsis-debugger) to
-  program and debug Arm Cortex-M targets.
+  program and debug Arm Cortex-M targets. A board needs a device that a CMSIS
+  software pack describes, and a debug probe that pyOCD supports (for example
+  CMSIS-DAP or ST-Link) or a SEGGER J-Link. An Arm FVP simulation model can
+  take the place of hardware.
 - An AI coding agent that supports MCP; the
   [Agent Skills](https://agentskills.io/) format adds the `/cmsis-help` entry
   point.
@@ -193,17 +202,19 @@ name is prefixed with **CMSIS Developer Assistant:**.
 | **Release Serial Port** | Return an agent-held serial port to the Serial Monitor or another application. |
 | **List Target Documentation** | List the current target's manuals, datasheets, Arm documents, and imported PDFs. |
 | **Index Target Documentation** | Index all target PDFs now so searches are immediately available. |
-| **Import Document for Current Target** | Add a document that is not supplied by a software pack (a file or a URL) to the target's documents, for you or the project; or in the CMSIS view's documents (CMSIS Solution after 1.72.0). |
+| **Import Document for Current Target** | Add a document that is not supplied by a software pack (a file or a URL) to the target's documents, for you or, when it is a URL or a file inside the project, for the project; or in the CMSIS view's documents (CMSIS Solution 1.74.0 or later). |
 | **Open Pack Docs Panel** | Inspect target documents, SVD peripherals, index state, and documentation tools. |
 | **Open Knowledge Browser** | Search the knowledge base and explore relationships between topics. |
+| **Build Workspace Knowledge Index** | Check the knowledge units of a project (`.cmsis/kb/` in a workspace folder) and build their index. |
+| **Build User Knowledge Index** | Check your own knowledge units (`.cmsis/kb/` in your home folder) and build their index, which every workspace uses. |
 | **Copy Recent Problems** | Copy recent errors and warnings, with their source and suggested next step. |
 
 ## Explore the knowledge base
 
 The extension ships an indexed knowledge base containing thousands of topics
 for CMSIS and Zephyr development. It combines built-in content with knowledge
-from installed software packs and the current workspace, allowing searches to
-return guidance specific to the selected target.
+from installed software packs, your own knowledge, and the current workspace,
+allowing searches to return guidance specific to the selected target.
 
 Each topic is a knowledge unit: a self-contained procedure, concept, rule,
 example, or troubleshooting guide with metadata and relationships to related
@@ -220,8 +231,63 @@ It lets you search the complete collection, read individual units, explore
 their relationships, and inspect index metadata.
 
 The knowledge base explains how to approach a task. The documentation search
-described next complements it with evidence from the manuals and datasheets for
+described below complements it with evidence from the manuals and datasheets for
 the selected target hardware.
+
+### Add your own knowledge
+
+You can extend the knowledge base with what is specific to a project or to your
+own work. Write it as Markdown files, one knowledge unit per file:
+
+| Scope | Folder | Used |
+|-------|--------|------|
+| Project | `.cmsis/kb/` in a workspace folder | By everyone who works on the project |
+| User | `.cmsis/kb/` in your home folder (`~/.cmsis/kb/`) | In every workspace that you open |
+
+A unit starts with a front matter block that has five required fields. The text
+follows in Markdown:
+
+```markdown
+---
+id: rule-no-heap
+type: rule
+title: "No heap in the firmware"
+summary: The firmware uses no heap. Use static buffers and RTOS memory pools instead of malloc and new.
+status: draft
+---
+
+Do not call `malloc`, `calloc`, `realloc`, or `free`, and do not use `new`.
+Allocate buffers statically, or take them from an RTOS memory pool.
+```
+
+| Field | Value |
+|-------|-------|
+| `id` | A unique name: lower-case letters, digits, `-`, `_`, and `.`, starting with a letter or a digit |
+| `type` | `concept`, `procedure`, `rule`, `pattern`, or `troubleshooting` |
+| `title` | One line |
+| `summary` | Up to 40 words; a search returns the summary |
+| `status` | `draft` or `reviewed` |
+
+A unit should also name the license of its text (`license`, an SPDX
+identifier); a build warns when it is missing.
+
+When units are new or have changed, the extension offers to build their index.
+You can also run **CMSIS Developer Assistant: Build Workspace Knowledge Index**
+or **CMSIS Developer Assistant: Build User Knowledge Index** at any time. Each
+build checks all units and lists errors and warnings in the **Problems** view
+with file and line. The index is written when no unit has an error, and the
+agent finds the new units with its next search.
+
+Commit a project's units in `.cmsis/kb/` and add `.cmsis/knowledge.db` to
+the `.gitignore` of the workspace folder that holds `.cmsis/kb/`: the index
+is built from the units, and when that folder of a clone is opened, the
+extension offers to build it.
+
+Agent Skills (`SKILL.md` files with `name` and `description`) use a different
+format and are not read as units. See
+[Your own knowledge](docs/user-guide.md#your-own-knowledge) in the user guide
+for the optional fields such as `applies_to` and `symptoms`, the checks of a
+build, and how to turn a skill into units.
 
 ## Documentation RAG
 
@@ -252,7 +318,7 @@ embedded-software terminology.
 >
 > Use **CMSIS Developer Assistant: Open Pack Docs Panel** to see which documents are available to the AI
 > agent. If a required manual is missing, download a copy and add it with **Add Document** on the board or
-> device in the CMSIS view (CMSIS Solution after 1.72.0), or with
+> device in the CMSIS view (CMSIS Solution 1.74.0 or later), or with
 > **CMSIS Developer Assistant: Import Document for Current Target**.
 
 Documentation tools are enabled by default. Disabling

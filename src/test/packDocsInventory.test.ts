@@ -24,6 +24,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { inventoryDocsFor, mergeInventory, parseInventory, readInventory } from '../core/packDocs/inventory';
+import { setInventoryError, withInventoryError } from '../core/packDocs/inventoryWriter';
 import { PageStore } from '../core/packDocs/pageStore';
 import { armDocRef, DocRef } from '../core/packDocs/pdscBooks';
 import { docState, renderFetchFailure } from '../core/packDocs/render';
@@ -156,6 +157,23 @@ suite('CMSIS Solution document inventory (2.9.2 stage 1)', () => {
         assert.deepStrictEqual(docs.slice(2).map((doc) => doc.title), ['FPB-RA6E2 v1 User\'s Manual', 'REN_DA14531.pdf']);
     });
 
+    test('one URL under the device and the board keeps one entry whole: the one with a state, else the first, never the parent of one and the error of the other', () => {
+        const url = 'https://www.example.com/docs/um1234.pdf';
+        const target = { device: { vendor: 'ST', name: 'STM32F756ZGTx' }, board: { vendor: 'ST', name: 'NUCLEO-F756ZG' } };
+        const listedWith = (deviceExtra: string, boardExtra: string): DocRef | undefined => {
+            const yaml = ['docs:', '  devices:', '    - device: ST::STM32F756ZGTx', '      docs:', `        - name: ${url}`, ...deviceExtra ? [`          ${deviceExtra}`] : [],
+                '  boards:', '    - board: ST::NUCLEO-F756ZG', '      docs:', `        - name: ${url}`, ...boardExtra ? [`          ${boardExtra}`] : []].join('\n');
+            const docs: DocRef[] = [];
+            mergeInventory(docs, parseInventory(yaml, 'x', packRoot), target, packRoot);
+            assert.strictEqual(docs.length, 1);
+            return docs[0];
+        };
+        const parentAndError = (doc: DocRef | undefined): [string | undefined, string | undefined] => [doc?.inventory?.parent?.tag, doc?.inventory?.error];
+        assert.deepStrictEqual(parentAndError(listedWith('error: Download failed', '')), ['device', 'Download failed']);
+        assert.deepStrictEqual(parentAndError(listedWith('', 'error: Download failed')), ['board', 'Download failed']);
+        assert.deepStrictEqual(parentAndError(listedWith('', '')), ['device', undefined]);
+    });
+
     test('a web document is read from CMSIS Solution\'s copy: cached without a download, and the listing says whose copy it is', () => {
         const store = new PageStore(path.join(tmp, 'store'));
         const entry = lookupArmDoc('ddi0553');
@@ -191,6 +209,23 @@ suite('CMSIS Solution document inventory (2.9.2 stage 1)', () => {
         assert.deepStrictEqual(merged.map((doc) => doc.path), [userCopy], 'the expanded pack file is a pack file: not added');
     });
 
+    test('a relative name or copy, as a hand edit writes it, is no file of the working directory: the document is missing', () => {
+        const cwd = path.join(tmp, 'cwd');
+        fs.mkdirSync(cwd);
+        fs.writeFileSync(path.join(cwd, 'manual.pdf'), MINIMAL_PDF);
+        const yaml = ['docs:', '  devices:', '    - device: ST::STM32F756ZGTx', '      docs:', '        - name: manual.pdf', '          mode: user',
+            '        - name: /Users/me/Downloads/guide.pdf', '          mode: user', '          path: manual.pdf'].join('\n');
+        const before = process.cwd();
+        process.chdir(cwd);
+        try {
+            const docs = inventoryDocsFor(parseInventory(yaml, 'x', packRoot), { device: { name: 'STM32F756ZGTx' } });
+            assert.deepStrictEqual(docs.map((doc) => [doc.missing, doc.sizeBytes, doc.inventory?.copy]),
+                [[true, undefined, undefined], [true, undefined, undefined]]);
+        } finally {
+            process.chdir(before);
+        }
+    });
+
     test('the states: a download that failed in the CMSIS view, a user document, one removed since; fetch_doc\'s failure names the view\'s actions', () => {
         const failed: DocRef = { id: 'web/www-st-com/abc', title: 'Data Sheet', scope: 'device', source: 'web', url: 'https://www.st.com/x.pdf',
             cached: false, indexed: false, inventory: { error: 'Download failed' } };
@@ -205,5 +240,59 @@ suite('CMSIS Solution document inventory (2.9.2 stage 1)', () => {
             'an Arm catalogue document is not the target\'s list');
         assert.match(text, /The CMSIS view lists this document for the target: ask the user to use Download Document on it there/);
         assert.ok(!renderFetchFailure({ ...failed, inventory: undefined }, { ok: false, error: 'x' }, 'docs').includes('CMSIS view'));
+    });
+
+    test('a docs.yml with CRLF line ends gets its request set, replaced and cleared, and keeps CRLF on every line', () => {
+        const parent = { tag: 'device' as const, key: 'ST::STM32H7' };
+        const name = 'https://x.example/a.pdf';
+        const crlf = ['docs:', '  devices:', '    - device: ST::STM32H7', '      docs:', `        - name: ${name}`, '          title: A',
+            '        - name: https://x.example/b.pdf', '          title: B', ''].join('\r\n');
+        const steps: string[] = [];
+        let text = crlf;
+        for (const error of ['Requested by the agent: x', 'Requested by the agent: y', undefined]) {
+            const edit = withInventoryError(text, parent, name, error);
+            if (!('text' in edit)) {
+                assert.fail(`${String(error)}: ${edit.reason}`);
+            }
+            text = edit.text;
+            assert.ok(!/(^|[^\r])\n/.test(text), `${String(error)}: a line without CR in ${JSON.stringify(text)}`);
+            steps.push(text.split('\r\n')[6]);
+        }
+        assert.deepStrictEqual(steps, ['          error: "Requested by the agent: x"', '          error: "Requested by the agent: y"', '        - name: https://x.example/b.pdf']);
+        assert.strictEqual(text, crlf);
+    });
+
+    test('a request in a document list that two devices share through a YAML alias is refused, and the file is left as it is', () => {
+        const name = 'https://x.example/a.pdf';
+        const shared = ['docs:', '  devices:', '    - device: A::One', '      docs: &shared', `        - name: ${name}`, '          title: A',
+            '    - device: B::Two', '      docs: *shared', ''].join('\n');
+        assert.deepStrictEqual(withInventoryError(shared, { tag: 'device', key: 'A::One' }, name, 'Requested by the agent: x'),
+            { reason: 'the edit would change more than the one field' });
+        fs.writeFileSync(docsYml, shared);
+        assert.deepStrictEqual(setInventoryError(docsYml, { tag: 'device', key: 'A::One' }, name, 'Requested by the agent: x'),
+            { written: false, reason: 'the edit would change more than the one field' });
+        assert.strictEqual(fs.readFileSync(docsYml, 'utf-8'), shared);
+    });
+
+    test('a request error already in a document list that two devices share through a YAML alias is cleared as before', () => {
+        const name = 'https://x.example/a.pdf';
+        const lines = ['docs:', '  devices:', '    - device: A::One', '      docs: &shared', `        - name: ${name}`, '          title: A',
+            '          error: "Requested by the agent: x"', '    - device: B::Two', '      docs: *shared', ''];
+        const cleared = [...lines.slice(0, 6), ...lines.slice(7)].join('\n');
+        assert.deepStrictEqual(withInventoryError(lines.join('\n'), { tag: 'device', key: 'A::One' }, name, undefined), { text: cleared });
+        fs.writeFileSync(docsYml, lines.join('\n'));
+        assert.deepStrictEqual(setInventoryError(docsYml, { tag: 'device', key: 'A::One' }, name, undefined, 'Requested by the agent: x'), { written: true });
+        assert.strictEqual(fs.readFileSync(docsYml, 'utf-8'), cleared);
+    });
+
+    test('an inventory with an alias away from the edited entry gets its request set and cleared as before', () => {
+        const name = 'https://x.example/a.pdf';
+        const lines = ['docs:', '  devices:', '    - device: A::One', '      docs:', `        - name: ${name}`, '          title: A',
+            '    - device: C::Three', '      docs: &other', '        - name: https://x.example/c.pdf', '          title: C',
+            '    - device: D::Four', '      docs: *other', ''];
+        const aliased = lines.join('\n');
+        const set = withInventoryError(aliased, { tag: 'device', key: 'A::One' }, name, 'Requested by the agent: x');
+        assert.deepStrictEqual(set, { text: [...lines.slice(0, 6), '          error: "Requested by the agent: x"', ...lines.slice(6)].join('\n') });
+        assert.deepStrictEqual(withInventoryError((set as { text: string }).text, { tag: 'device', key: 'A::One' }, name, undefined), { text: aliased });
     });
 });

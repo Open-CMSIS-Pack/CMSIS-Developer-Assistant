@@ -22,7 +22,7 @@
 
 import * as vscode from 'vscode';
 import { StackFrame } from '../debugState';
-import { resolveActiveSession } from '../utils/sessionStateTracker';
+import { lastThreadIdOf, resolveActiveSession } from '../utils/sessionStateTracker';
 import { HardwareTimeouts } from './contract';
 
 // ── Deadlines ────────────────────────────────────────────────────
@@ -148,11 +148,31 @@ export function sessionOrThrow(): vscode.DebugSession {
 }
 
 /**
- * The thread of VS Code's focused stack item (a thread or a frame), else 1.
- * The item is not checked against the session a request goes to (KB7).
+ * VS Code's focused stack item (a thread or a frame) when it belongs to
+ * `session`, else undefined. With several sessions, as on a multi-core
+ * launch, the focus may sit on another session than the one a request goes
+ * to; its thread and frame ids mean nothing there.
  */
-export function focusedThreadId(): number {
-    return vscode.debug.activeStackItem?.threadId ?? 1;
+export function focusedItemOf(session: vscode.DebugSession): vscode.DebugThread | vscode.DebugStackFrame | undefined {
+    const item = vscode.debug.activeStackItem;
+    if (item === undefined || !(item.session === session || item.session?.id === session.id)) {
+        return undefined;
+    }
+    return item;
+}
+
+/**
+ * The thread a request to `session` names: that of VS Code's focused stack
+ * item when it belongs to `session`; 1, the one thread of a `gdbtarget`
+ * session without an RTOS, when nothing is focused; and only when the focus
+ * sits on another session, whose thread ids mean nothing here, the last
+ * thread the session's `stopped` or `continued` events named, else 1.
+ */
+export function focusedThreadId(session: vscode.DebugSession): number {
+    if (vscode.debug.activeStackItem === undefined) {
+        return 1;
+    }
+    return focusedItemOf(session)?.threadId ?? lastThreadIdOf(session) ?? 1;
 }
 
 /** Spread into an evaluate request: `{ frameId }`, or nothing when no frame is known. */

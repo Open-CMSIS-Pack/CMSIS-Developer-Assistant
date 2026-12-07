@@ -22,6 +22,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { load } from 'js-yaml';
 import { expandQuery } from './core/packDocs/queryExpansion';
 import {
     ALL_ASPECTS, Aspect, CbuildRunInfo, Chapter, DocRef, FetchOutcome, LoadedDoc, PackDocsHost, PageStore, PdfExtractor, ResolveContext,
@@ -37,10 +38,10 @@ import {
 } from './core/packDocs';
 import type { ToolText } from './core/toolResult';
 import { documentFailureText, serviceParentOf } from './core/packDocs/documentApi';
-import { targetParents } from './core/packDocs/serviceDocs';
-import { targetCores, targetSolution } from './core/packDocs/targetDocs';
+import { serviceDocRef, targetParents } from './core/packDocs/serviceDocs';
+import { projectSolution, targetCores } from './core/packDocs/targetDocs';
 import { migrateLegacyDocuments } from './core/packDocs/legacyMigration';
-import { DocParent, DocumentFailure, DocumentInfo, DocumentService } from './docService/contract';
+import { DocParent, DocumentError, DocumentFailure, DocumentInfo, DocumentService } from './docService/contract';
 import type { FetchRecord } from './core/packDocs/pageStore';
 import { inventoryErrorOf, REQUEST_PREFIX, requestErrorText, setInventoryError } from './core/packDocs/inventoryWriter';
 import { runTool } from './core/toolRun';
@@ -165,6 +166,19 @@ interface DownloadFailure {
     reported: boolean;
 }
 
+/**
+ * The failure a document service rejected with: its `DocumentFailure`, or
+ * one of another bundle (CMSIS Solution's service) read by its shape, as
+ * `documentFailureText()` reads it. Undefined for any other rejection.
+ */
+function failureOf(caught: unknown): DocumentError | undefined {
+    if (caught instanceof DocumentFailure) {
+        return caught.error;
+    }
+    const error = (caught as { error?: { kind?: unknown } | null } | undefined)?.error;
+    return error !== undefined && error !== null && typeof error.kind === 'string' ? error as DocumentError : undefined;
+}
+
 export class PackDocsHandler {
     private readonly store: PageStore;
     private extractor: PdfExtractor;
@@ -178,7 +192,11 @@ export class PackDocsHandler {
     /** The `error` texts this extension wrote into the inventory (stage 2), by inventory file, parent and name. */
     private readonly inventoryWrites = new Map<string, string>();
     /** The device and board of the last resolved target, as inventory keys. */
-    private lastTarget: { device?: string; board?: string; solution?: string } = {};
+    private lastTarget: { device?: string; board?: string; solution?: string; filedDevice?: string } = {};
+    /** The csolution each resolution counted as the project's (`projectSolution`), so that one call asks CMSIS Solution once. */
+    private readonly projectSolutions = new WeakMap<TargetResolution, string | undefined>();
+    /** Per resolution, the device keys `filingParent` files by: the API's and, where it lacks the vendor, the vendored one. */
+    private readonly filings = new WeakMap<TargetResolution, { device?: string; filedDevice?: string }>();
     /** This window's move of what the retired document path left into the service; shared by concurrent calls. */
     private migration: Promise<unknown> | undefined;
     private callCounter = 0;
@@ -366,7 +384,12 @@ export class PackDocsHandler {
 
             const t0 = Date.now();
             let outcome: FetchOutcome | undefined;
-            const running = this.downloads.get(doc.id);
+            let running = this.downloads.get(doc.id);
+            if (!running && !doc.cached && !args.refresh && doc.format !== 'html') {
+                await this.adoptServiceCopy(doc);
+                // Another call for the same document may have started its download while this one waited.
+                running = this.downloads.get(doc.id);
+            }
             if (running || !doc.cached || args.refresh || doc.format === 'html') {
                 const dropFolder = this.host.settings().workspaceDocDirs[0];
                 const failed = this.downloadFailures.get(doc.id);
@@ -645,7 +668,16 @@ export class PackDocsHandler {
 
     /** Extract + index one document that is already on disk (after an import). */
     public async indexDocument(doc: DocRef): Promise<LoadedDoc> {
-        const why = this.oversize(doc);
+        // The file is what gets extracted: an import hands in the entry it files under, which may know no size.
+        let sizeBytes = doc.sizeBytes;
+        if (doc.path) {
+            try {
+                sizeBytes = (await fs.promises.stat(doc.path)).size;
+            } catch {
+                // No file to measure: the store's own read says so.
+            }
+        }
+        const why = this.oversize({ ...doc, sizeBytes });
         if (why) { throw new Error(why); }
         return this.store.ensure(doc, this.extractor, { timeoutMs: this.options.timeoutMs, log: prefixedLog(this.host.log, '[import]') });
     }
@@ -868,8 +900,18 @@ export class PackDocsHandler {
             const key = (q: { vendor?: string; name: string; revision?: string } | undefined): string | undefined =>
                 q ? `${q.vendor ? `${q.vendor}::` : ''}${q.name}${q.revision ? `:${q.revision}` : ''}` : undefined;
             const names = { device: resolved.solutionNames?.device ?? resolved.device, board: resolved.solutionNames?.board ?? resolved.board };
-            const solution = targetSolution(resolved);
-            this.lastTarget = { device: key(names.device), board: key(names.board), ...(solution ? { solution } : {}) };
+            // CMSIS Solution is asked at most once per resolution, within a quarter of the call's time limit; the answer is kept for it.
+            const budget = (args as { timeoutMs?: number }).timeoutMs ?? this.options.timeoutMs;
+            const solution = await projectSolution(this.host, resolved, Math.max(0, Math.min(3_000, Math.floor(budget / 4))));
+            this.projectSolutions.set(resolved, solution);
+            // CMSIS Solution files a device's documents under `Vendor::Name` (a board's under the API's name as it comes), and its
+            // API may name the device without the vendor of the cbuild-run: a new document takes that vendor (`fileParent`).
+            const run = resolved.device?.vendor || !resolved.cbuildRunFile ? resolved.device : this.runDevice(resolved.cbuildRunFile);
+            const api = names.device;
+            const filedDevice = api && !api.vendor && run?.vendor && api.name.toLowerCase() === run.name.toLowerCase() && !api.revision && !run.revision
+                ? key({ ...api, vendor: run.vendor }) : undefined;
+            this.lastTarget = { device: key(names.device), board: key(names.board), ...(solution ? { solution } : {}), ...(filedDevice ? { filedDevice } : {}) };
+            this.filings.set(resolved, { device: this.lastTarget.device, ...(filedDevice ? { filedDevice } : {}) });
             await this.attachServiceDocs(resolved, names, solution, log);
         }
         return resolved;
@@ -880,15 +922,17 @@ export class PackDocsHandler {
      * and csolution, for the Target Documents view and the commands; undefined
      * when the service is off or no target resolves.
      */
-    public async serviceContext(): Promise<{ service: DocumentService; view: string; parents: DocParent[]; solution?: string } | undefined> {
+    public async serviceContext(): Promise<{ service: DocumentService; view: string; parents: DocParent[]; solution?: string; filing: { device?: string; filedDevice?: string } } | undefined> {
         const chosen = this.host.documentService?.();
         if (!chosen) { return undefined; }
         const target = await this.resolve({}, this.host.log);
         if ('error' in target) { return undefined; }
         const names = { device: target.solutionNames?.device ?? target.device, board: target.solutionNames?.board ?? target.board };
         const parents = targetParents({ ...names, devicePack: target.devicePack, boardPack: target.boardPack, cores: targetCores(this.host, target) });
-        const solution = this.lastTarget.solution;
-        return { ...chosen, parents, ...(solution ? { solution } : {}) };
+        // This call's target: a listing of another one may have replaced the remembered target while resolve() waited.
+        const solution = this.projectSolutions.has(target) ? this.projectSolutions.get(target) : await projectSolution(this.host, target);
+        // The filing keys of this call's target too, so a listing while the picker is open does not change where it files.
+        return { ...chosen, parents, ...(solution ? { solution } : {}), filing: this.filings.get(target) ?? {} };
     }
 
     /**
@@ -900,9 +944,14 @@ export class PackDocsHandler {
         const chosen = this.host.documentService?.();
         if (!chosen) { return undefined; }
         if (doc.service) {
-            return { parent: doc.service.parent, name: doc.service.name, ...(doc.service.scope === 'project' && this.lastTarget.solution ? { solution: this.lastTarget.solution } : {}) };
+            // Without its solution the service takes a project row for the user's entry of that name: no entry then.
+            if (doc.service.scope === 'project') {
+                const solution = this.lastTarget.solution;
+                return solution ? { parent: doc.service.parent, name: doc.service.name, solution } : undefined;
+            }
+            return { parent: doc.service.parent, name: doc.service.name };
         }
-        const parent = serviceParentOf(doc.inventory?.parent) ?? (doc.arm ? { all: true } as DocParent : this.targetParent());
+        const parent = serviceParentOf(doc.inventory?.parent) ?? (doc.arm ? { all: true } as DocParent : this.fileParent(doc));
         if (!parent || !doc.url) { return undefined; }
         await chosen.service.addDocument(parent, doc.url, { title: doc.title, ...(doc.category ? { category: doc.category } : {}) });
         return { parent, name: doc.url };
@@ -910,7 +959,8 @@ export class PackDocsHandler {
 
     /** The device and board of the last resolved target, as the inventory names them (`Vendor::Name[:Revision]`). */
     public targetKeys(): { device?: string; board?: string } {
-        return { ...this.lastTarget };
+        const { device, board, solution } = this.lastTarget;
+        return { device, board, ...(solution !== undefined ? { solution } : {}) };
     }
 
     /** The key of an inventory request this extension wrote. */
@@ -952,9 +1002,117 @@ export class PackDocsHandler {
         this.host.log.debug(`fetch_doc: inventory request for ${doc.id} ${edit.written ? 'cleared' : `left (${edit.reason})`}`);
     }
 
-    /** The parent a new document of the target goes to: its device, else its board. */
-    private targetParent(): DocParent | undefined {
+    /** The parent a new document of the target goes to: its device, else its board; a board's document goes to the board. */
+    private targetParent(doc?: DocRef): DocParent | undefined {
+        if (doc?.scope === 'board' && this.lastTarget.board) {
+            return { board: this.lastTarget.board };
+        }
         return this.lastTarget.device ? { device: this.lastTarget.device } : this.lastTarget.board ? { board: this.lastTarget.board } : undefined;
+    }
+
+    /** The parent a new document of the target is filed under: `targetParent`, as `filingParent` files it. */
+    private fileParent(doc: DocRef): DocParent | undefined {
+        const parent = this.targetParent(doc);
+        return parent && doc.url ? this.filingParent(parent, doc.url) : parent;
+    }
+
+    /**
+     * The parent under which a new user document `name` (a URL or a file) of a resolved target is filed, for `parent` as
+     * the listing names it: the device's key takes the cbuild-run's vendor where the API named the device without it, as
+     * CMSIS Solution's view looks it up, when `vendoredSafely` allows it; otherwise `parent`, as before. `target` holds the
+     * keys of the resolution the parent came from (`serviceContext().filing`), by default the last one.
+     */
+    public filingParent(parent: DocParent, name: string, target: { device?: string; filedDevice?: string } = this.lastTarget): DocParent {
+        const filed = target.filedDevice;
+        if (!filed || !('device' in parent) || parent.device !== target.device) { return parent; }
+        return this.vendoredSafely(filed, name) ? { device: filed } : parent;
+    }
+
+    /**
+     * Whether a user document `name` (a URL or a file) can be filed under the vendored device key `filed` without meeting
+     * anything the API's key would not. Not: a service other than the emulator; a name whose copy folder the store would
+     * spell otherwise; an inventory or state file with a node shared through an alias; a row or state of that name under
+     * any other parent (its row is used, as before); a row of a device of that name, or a folder under either copy folder
+     * of the device, whose name differs from this document's folder only in case; a copy folder of the vendor or device
+     * that is a link, is not a folder or cannot be written; anything that cannot be read. A row of that name under the
+     * vendored item itself (another window's fetch that is still running) is filed there.
+     */
+    private vendoredSafely(filed: string, name: string): boolean {
+        const service = this.host.documentService?.()?.service as { inventoryFile?: unknown; stateFile?: unknown; copiesDir?: unknown } | undefined;
+        if (typeof service?.inventoryFile !== 'string' || typeof service.stateFile !== 'string' || typeof service.copiesDir !== 'string') { return false; }
+        const copies: string = service.copiesDir;
+        const odd = (text: string): boolean => !text || /[<>:"/\\|?*\x00-\x1f]|[. ]$/.test(text) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(text);
+        const isUrl = (text: string): boolean => /^https?:\/\//i.test(text);
+        const baseOf = (text: string): string => (isUrl(text) ? path.posix.parse(new URL(text).pathname).name : path.parse(text).name);
+        try {
+            const base = baseOf(name);
+            const [vendor, item] = filed.split('::');
+            if (odd(base) || odd(vendor) || odd(item)) { return false; }
+            const names = new Set(isUrl(name) ? [name] : [name, path.resolve(name)]);
+            const nameOf = (key: unknown): string => (typeof key === 'string' ? key.slice(key.indexOf('::') + (key.includes('::') ? 2 : 0)).toLowerCase() : '');
+            let ownRow = false;
+            const shared = (root: unknown): boolean => {
+                const seen = new Set<object>();
+                const walk = (node: unknown): boolean => {
+                    if (typeof node !== 'object' || node === null) { return false; }
+                    if (seen.has(node)) { return true; }
+                    seen.add(node);
+                    return Object.values(node).some(walk);
+                };
+                return walk(root);
+            };
+            for (const file of new Set([service.inventoryFile, this.host.inventoryFile].filter((f): f is string => !!f))) {
+                if (!fs.existsSync(file)) { continue; }
+                const main = load(fs.readFileSync(file, 'utf-8')) as { docs?: Record<string, unknown> } | undefined;
+                if (shared(main)) { return false; }
+                for (const [list, owners] of Object.entries(main?.docs ?? {})) {
+                    for (const owner of Array.isArray(owners) ? owners as Record<string, unknown>[] : []) {
+                        for (const row of Array.isArray(owner?.docs) ? owner.docs as Record<string, unknown>[] : []) {
+                            const rowName = typeof row?.name === 'string' ? row.name : String(row?.name ?? '');
+                            if (names.has(rowName)) {
+                                if (list === 'devices' && typeof owner.device === 'string' && owner.device.toLowerCase() === filed.toLowerCase()) { ownRow = true; continue; }
+                                return false;
+                            }
+                            if (list === 'devices' && nameOf(owner.device) === item.toLowerCase() && rowName && baseOf(rowName).toLowerCase() === base.toLowerCase()) { return false; }
+                        }
+                    }
+                }
+            }
+            if (fs.existsSync(service.stateFile)) {
+                const state = load(fs.readFileSync(service.stateFile, 'utf-8')) as { docs?: unknown; projectState?: unknown } | undefined;
+                if (shared(state)) { return false; }
+                for (const row of [state?.docs, state?.projectState].flatMap((rows) => (Array.isArray(rows) ? rows as Record<string, unknown>[] : []))) {
+                    if (typeof row?.name === 'string' && names.has(row.name) && !(typeof row.parent === 'string' && row.parent.toLowerCase() === `device:${filed}`.toLowerCase())) { return false; }
+                }
+            }
+            for (const dir of [path.join(copies, vendor), path.join(copies, vendor, item), path.join(copies, item)]) {
+                if (!fs.existsSync(dir)) { continue; }
+                const st = fs.lstatSync(dir);
+                if (st.isSymbolicLink() || !st.isDirectory()) { return false; }
+                fs.accessSync(dir, fs.constants.W_OK);
+                // Another window's running fetch of this row has made the folder of this very name: that one is this document's.
+                if (dir !== path.join(copies, vendor) && fs.readdirSync(dir).some((entry) => (entry.toLowerCase() === base.toLowerCase()
+                    || entry.toLowerCase().startsWith(`${base.toLowerCase()}-`)) && !(ownRow && dir === path.join(copies, vendor, item) && entry === base))) {
+                    return false;
+                }
+            }
+            // The folder the copy is made in, or the nearest one above it that is there, can be written.
+            let above = copies;
+            while (!fs.existsSync(above) && path.dirname(above) !== above) { above = path.dirname(above); }
+            fs.accessSync(above, fs.constants.W_OK);
+        } catch {
+            return false;
+        }
+        return true;
+    }
+
+    /** The device the cbuild-run names, read again where an argument replaced it in the resolution; undefined when it cannot be read. */
+    private runDevice(file: string): TargetResolution['device'] {
+        try {
+            return parseCbuildRun(fs.readFileSync(file, 'utf-8'), file).device;
+        } catch {
+            return undefined;
+        }
     }
 
     /**
@@ -1010,6 +1168,32 @@ export class PackDocsHandler {
     }
 
     /**
+     * A copy the document service holds by now for `doc`, which this window
+     * listed without one: the user imported it in another window or in
+     * CMSIS Solution's view. Taken over as a listing would, so that a retry
+     * does not download again. Never throws; nothing changes without a copy.
+     */
+    private async adoptServiceCopy(doc: DocRef): Promise<void> {
+        const chosen = this.host.documentService?.();
+        if (!chosen || !doc.url) { return; }
+        const parent: DocParent = doc.service?.parent ?? serviceParentOf(doc.inventory?.parent) ?? (doc.arm ? { all: true } : this.targetParent(doc)) ?? { all: true };
+        const name = doc.service?.name ?? doc.url;
+        const solution = doc.service?.scope === 'project' ? this.lastTarget.solution : undefined;
+        let infos: DocumentInfo[];
+        try {
+            infos = await chosen.service.getDocuments(parent, solution);
+        } catch (caught) {
+            this.host.log.debug(`fetch_doc: the document service did not list ${doc.id} (${documentFailureText(caught)})`);
+            return;
+        }
+        const info = infos.find((entry) => entry.name === name && entry.path !== undefined && entry.error?.kind !== 'missing-file');
+        if (!info) { return; }
+        doc.service = serviceDocRef(info, chosen.view).service;
+        this.registerServiceRoots([info]);
+        this.store.annotate(doc);
+    }
+
+    /**
      * One download of `fetch_doc`: through the document service when there
      * is one (it keeps the copy and records a failure as the agent's
      * request), else into this extension's store as before. Either way the
@@ -1025,12 +1209,15 @@ export class PackDocsHandler {
             return { ok: false, error: `${doc.id} has no URL` };
         }
         const { service, view } = chosen;
-        if (!doc.service && !doc.inventory && !doc.arm && !this.targetParent()) {
-            // fetch_doc { url } before any listing: the target decides where the document belongs.
-            await this.resolve({}, this.host.log);
+        let targetParent = this.fileParent(doc);
+        if (!doc.service && !doc.inventory && !doc.arm && (doc.scope === 'unlisted' || !targetParent)) {
+            // fetch_doc { url }: the current target decides where the document belongs, not the one a listing saw
+            // before a target switch.
+            const target = await this.resolve({}, this.host.log);
+            targetParent = 'error' in target ? undefined : this.fileParent(doc);
         }
         // Without a target, a document belongs to every target, as fetched documents did before.
-        const parent: DocParent = doc.service?.parent ?? serviceParentOf(doc.inventory?.parent) ?? (doc.arm ? { all: true } : this.targetParent()) ?? { all: true };
+        const parent: DocParent = doc.service?.parent ?? serviceParentOf(doc.inventory?.parent) ?? (doc.arm ? { all: true } : targetParent) ?? { all: true };
         const name = doc.service?.name ?? doc.url;
         const solution = doc.service?.scope === 'project' ? this.lastTarget.solution : undefined;
         try {
@@ -1070,10 +1257,11 @@ export class PackDocsHandler {
                 },
             };
         } catch (caught) {
-            const kind = caught instanceof DocumentFailure ? caught.error.kind : 'unknown';
+            const known = failureOf(caught);
+            const kind = known?.kind ?? 'unknown';
             // The source's own words, as before; the kind leads only where it tells the user what to do.
-            const failure = caught instanceof DocumentFailure && caught.error.detail && kind !== 'login-required' && kind !== 'not-pdf'
-                ? caught.error.detail : documentFailureText(caught);
+            const failure = known?.detail && kind !== 'login-required' && kind !== 'not-pdf'
+                ? known.detail : documentFailureText(caught);
             if (kind === 'html') {
                 // The service has recorded that the document is HTML only (the failure on its entry): the listing reads it from
                 // there. The reply names the document and its edition, which the entry takes too.
@@ -1097,14 +1285,14 @@ export class PackDocsHandler {
             try {
                 await service.requestDocument(parent, name, {
                     by: 'agent', reason: requestErrorText(failure, doc.url), title: doc.title,
-                    ...(caught instanceof DocumentFailure ? { error: caught.error } : {}),
+                    ...(known ? { error: known } : {}),
                 }, solution);
             } catch (requestFailed) {
                 this.host.log.debug(`fetch_doc: the request for ${doc.id} was not recorded (${documentFailureText(requestFailed)})`);
             }
             doc.service = {
                 parent, name, scope: doc.service?.scope ?? 'user', view, requested: { by: 'agent', reason: requestErrorText(failure, doc.url) },
-                ...(caught instanceof DocumentFailure ? { error: { ...caught.error } } : {}),
+                ...(known ? { error: { ...known } } : {}),
             };
             return { ok: false, error: failure };
         }

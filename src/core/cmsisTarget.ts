@@ -149,9 +149,16 @@ export function declaredTargetNames(types: readonly TargetTypeInfo[]): string[] 
     return names;
 }
 
-/** The choices to offer when a request does not resolve: `MPS3, HE@debug, HE@release`. */
+/**
+ * The choices to offer when a request does not resolve: `MPS3, HE@debug, HE@release`. The unnamed set of a type that
+ * also has named sets is `type@`, the selector that takes exactly it; a bare type would take any set of it.
+ */
 export function formatTargetChoices(types: TargetTypeInfo[]): string {
-    return declaredTargetNames(types).join(', ');
+    return types.flatMap((t) => {
+        if (t.sets.length === 0) { return [t.name]; }
+        const named = t.sets.some((s) => s !== '');
+        return t.sets.map((s) => (s === '' && named ? `${t.name}@` : formatTargetName(t.name, s)));
+    }).join(', ');
 }
 
 export type TargetResolution =

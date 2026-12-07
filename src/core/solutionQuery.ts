@@ -34,7 +34,8 @@
  * caller.
  */
 
-import { readToolsEnvironment } from './buildFailure';
+import { parseCmsisYaml, readToolsEnvironment } from './buildFailure';
+import { parsePackRequest } from './packInstall';
 import {
     ApiPackData,
     ApiPackScope,
@@ -74,9 +75,17 @@ const MAX_LIMIT = 100;
 const DESCRIPTION_CHARS = 80;
 const CONTEXT_HINT = 'Pass context as <project>.<build-type>+<target-type> of the active target set, as the contexts of '
     + 'the solution\'s *.cbuild-idx.yml are named (e.g. Blinky.Debug+B-U585I-IOT02A).';
+const CHANGED_HINT = 'The solution or its active target changed while CMSIS Solution answered: once the solution you mean is '
+    + 'loaded, ask again with a context of its active target set.';
 
 /** An environment variable whose name says it holds a credential: a part of it, between underscores, is one. */
 const SECRET_ENV_NAME = /(^|_)(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?|AUTH)(_|$)/i;
+/** A value holding a URL whose user information carries a password (`scheme://user:password@host`), as a proxy setting does. */
+const URL_WITH_PASSWORD = /[a-z][a-z0-9+.-]*:\/\/[^\s/?#@:]*:[^\s/?#@]+@/i;
+/** The proxy variables, in either case: their value may be an authority without a scheme (`user:password@host:port`). */
+const PROXY_ENV_NAME = /^(http|https|all)_proxy$/i;
+/** An authority whose user information carries a password, at the start of a value without a scheme. */
+const AUTHORITY_WITH_PASSWORD = /^\s*[^\s/?#@:]*:[^\s/?#@]+@/;
 /** What a withheld value reads as; the same words as the variable views. */
 const WITHHELD = '<redacted: possible secret>';
 
@@ -141,6 +150,10 @@ async function listPacks(api: SolutionApi, query: SolutionQuery, clock: Clock, d
     try {
         answer = await within('getPacks', () => getPacks(options), what, clock, deadline);
     } catch (caught) {
+        // CMSIS Solution's "Solution or context changed during … pack query": the target changed, the context was right.
+        if (caught instanceof ToolError && context !== undefined && caught.message === `${what} failed: CMSIS Solution's getPacks rejected (Solution or context changed during ${scope} pack query).`) {
+            throw new ToolError(caught.code, caught.message, CHANGED_HINT);
+        }
         if (caught instanceof ToolError && context !== undefined && /context/i.test(caught.message)) {
             throw new ToolError('INVALID_ARGUMENT', caught.message, CONTEXT_HINT);
         }
@@ -167,7 +180,10 @@ async function listPacks(api: SolutionApi, query: SolutionQuery, clock: Clock, d
         notes.push('Install each with cmsis_action {action:\'install_pack\', pack:\'Vendor::Name@version\'}, then build again.');
     }
     if (scope === 'missing' && packs.length === 0) {
-        notes.push('Nothing to install for this context.');
+        // CMSIS Solution applies the name to the missing list too: an empty filtered list says nothing about the rest.
+        notes.push(text !== undefined
+            ? `No missing pack matches name '${text}': omit name to check for other missing packs.`
+            : 'Nothing to install for this context.');
     }
     return {
         text: [head, ...lines, ...notes].join('\n'),
@@ -197,9 +213,17 @@ function listedPack(pack: ApiPackData): { line: string; data: JsonObject } {
     return { line: `- ${id}${parts.length > 0 ? ` — ${parts.join(' — ')}` : ''}`, data };
 }
 
-/** A pack is installable by `install_pack` when it names one exact version. */
+/** A pack is installable by `install_pack` when it names one exact version: what the installer's own check takes. */
 function exactPack(text: string | undefined): string | undefined {
-    return text !== undefined && /^[^:\s]+::[^@\s]+@\d[\w.+-]*$/.test(text) ? text : undefined;
+    if (text === undefined) {
+        return undefined;
+    }
+    try {
+        parsePackRequest(text);
+        return text;
+    } catch {
+        return undefined;
+    }
 }
 
 /** One pack of the `missing` scope: the requirement, where it comes from, and the call that installs it. */
@@ -254,6 +278,15 @@ async function listDebuggers(api: SolutionApi, clock: Clock, deadline: number): 
     return { text, status: 'ok', data: { what: 'debuggers', total: names.length, entries: names } };
 }
 
+/** Whether a parsed document is a tools environment: its root `cmsis-tools-environment`, a mapping or empty. */
+function hasEnvironmentRoot(parsed: ReturnType<typeof parseCmsisYaml>): boolean {
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed) || !('cmsis-tools-environment' in parsed)) {
+        return false;
+    }
+    const root = parsed['cmsis-tools-environment'];
+    return root === null || (typeof root === 'object' && !Array.isArray(root));
+}
+
 /** `environment`: the window's tools environment, variable values redacted. */
 async function showEnvironment(api: SolutionApi, clock: Clock, deadline: number, redact: Redact | undefined): Promise<ToolReply> {
     const what = 'cmsis_query {what:\'environment\'}';
@@ -261,15 +294,23 @@ async function showEnvironment(api: SolutionApi, clock: Clock, deadline: number,
     const yaml = await within('getToolsEnvironment', () => getToolsEnvironment(), what, clock, deadline);
     let environment: ReturnType<typeof readToolsEnvironment>;
     try {
-        environment = readToolsEnvironment(typeof yaml === 'string' ? yaml : '');
+        const text = typeof yaml === 'string' ? yaml : '';
+        // readToolsEnvironment reads a document it cannot parse, or one of another root, as an empty environment.
+        if (text.trim() !== '' && !hasEnvironmentRoot(parseCmsisYaml(text))) {
+            throw new Error('no cmsis-tools-environment document');
+        }
+        environment = readToolsEnvironment(text);
     } catch (caught) {
         throw new ToolError('TASK_FAILED', `${what} failed: CMSIS Solution's tools environment could not be read (${messageOf(caught)}).`);
     }
     let withheld = 0;
     const variables: JsonObject = {};
-    // Environment names carry prefixes (ARTIFACTORY_PASSWORD, MY_API_KEY) that a whole-name rule misses.
+    // Environment names carry prefixes (ARTIFACTORY_PASSWORD, MY_API_KEY) that a whole-name rule misses;
+    // a proxy URL carries its password under a name that is no secret's (HTTPS_PROXY).
     const judge: Redact | undefined = redact === undefined ? undefined
-        : (name, value) => (SECRET_ENV_NAME.test(name) && value.length > 0 ? { value: WITHHELD, redacted: true } : redact(name, value));
+        : (name, value) => ((SECRET_ENV_NAME.test(name) && value.length > 0) || URL_WITH_PASSWORD.test(value)
+            || (PROXY_ENV_NAME.test(name) && !value.includes('://') && AUTHORITY_WITH_PASSWORD.test(value))
+            ? { value: WITHHELD, redacted: true } : redact(name, value));
     const variableLines: string[] = [];
     for (const [name, raw] of Object.entries(environment.variables).sort(([a], [b]) => a.localeCompare(b))) {
         const shown = judge ? judge(name, raw) : { value: raw, redacted: false };

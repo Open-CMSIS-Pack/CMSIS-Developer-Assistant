@@ -47,6 +47,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { parse } from 'jsonc-parser';
 import type { IDebuggingExecutor } from '../debuggingExecutor';
+import { parseCmsisYaml } from '../core/buildFailure';
 import { guardProbe } from '../core/cmsisTasks';
 import {
     fileExists, FlashResult, flashWithPyocd, ProbeSelection, probePyocd, PyocdCandidate, pyocdProbeType, resolvePyocd,
@@ -76,8 +77,63 @@ export const FLASH_FENCE_ADVICE = 'The call may still be at work: it looks for p
     + 'It starts no programming after its wait, and flash answers PROBE_BUSY until it has ended — call flash again then, and do not run '
     + 'pyOCD yourself.';
 
-/** The file to program, or why there is none (with what to do about it, where that is not in the sentence). */
-type CbuildRunChoice = { file: string } | { problem: string; hint?: string } | { noWorkspace: true };
+/**
+ * The file to program, or why there is none (with what to do about it, where that is not in the sentence). `from` says where
+ * a file came from that neither the caller nor CMSIS Solution named for its active target.
+ */
+type CbuildRunChoice = { file: string; from?: string } | { problem: string; hint?: string } | { noWorkspace: true };
+
+/** The `target-type` of a cbuild-run file, read as YAML; undefined when the file cannot be read or names none. */
+function cbuildRunTargetType(file: string): string | undefined {
+    try {
+        const root = parseCmsisYaml(fs.readFileSync(file, 'utf8'));
+        const run = root !== null && typeof root === 'object' && !Array.isArray(root) ? root['cbuild-run'] : undefined;
+        const type = run !== null && typeof run === 'object' && !Array.isArray(run) ? run['target-type'] : undefined;
+        return typeof type === 'string' && type.trim() ? type.trim() : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Whether a file that CMSIS Solution did not name for its active target can be shown to be another target's image: CMSIS
+ * Solution names its active target, and the file's `target-type` is another type (compared exactly, as `targetMatches`
+ * does). The file is read here, before the pyOCD lookup, so that the programming budget counts the read; the question runs
+ * beside the lookup, and `refusal()` reads only an answer that has come by then, so it never costs the call any time.
+ * Anything not known (no answer yet, no type, an unreadable file) keeps the file.
+ */
+function otherTargetCheck(file: string, from: string, host: HandlerHost): { refusal(): Promise<ToolError | undefined> } {
+    const imageType = cbuildRunTargetType(file);
+    if (imageType === undefined) {
+        return { refusal: async () => undefined };
+    }
+    let active: string | undefined;
+    let answered = false;
+    const asked = Promise.resolve()
+        .then(() => host.activeTargetName?.())
+        .then((answer) => { active = answer; }, () => undefined)
+        .finally(() => { answered = true; });
+    return {
+        async refusal(): Promise<ToolError | undefined> {
+            // One turn for an answer that is already there; a pending question is not waited for.
+            await Promise.race([asked, Promise.resolve()]);
+            const activeType = active?.split('@')[0].trim();
+            if (!answered || !active || !activeType || activeType === imageType) {
+                return undefined;
+            }
+            return new ToolError('INVALID_ARGUMENT',
+                `${file} (${from}) is the image of target-type ${imageType}, but the active target of CMSIS Solution is ${active}, `
+                    + 'and no usable cbuild-run file of it was named.',
+                'Build the active target (cmsis_action build), or pass cbuildRunFile to program this image.');
+        },
+    };
+}
+
+/** The line a reply gains for a file that CMSIS Solution did not name for its active target (m07-1). */
+function imageNote(file: string, from: string): string {
+    return `Image: ${file}, ${from}. CMSIS Solution named no usable cbuild-run file of its active target, so this may be the image of `
+        + 'another target: pass cbuildRunFile to choose one.';
+}
 
 /** The `cmsis.cbuildRunFile` of the first launch configuration whose file exists. */
 async function cbuildRunFromLaunchJson(folder: vscode.WorkspaceFolder): Promise<string | undefined> {
@@ -130,11 +186,11 @@ async function chooseCbuildRun(requested: string | undefined, host: HandlerHost)
     }
     const fromLaunch = await cbuildRunFromLaunchJson(folder);
     if (fromLaunch) {
-        return { file: fromLaunch };
+        return { file: fromLaunch, from: 'from cmsis.cbuildRunFile in .vscode/launch.json' };
     }
     const matches = await host.findFiles('out/**/*.cbuild-run.yml', '**/node_modules/**', 10);
     if (matches.length === 1) {
-        return { file: matches[0].fsPath };
+        return { file: matches[0].fsPath, from: 'the only cbuild-run file under out/' };
     }
     if (matches.length > 1) {
         return {
@@ -399,6 +455,7 @@ export async function runFlash(
         if ('problem' in choice) {
             throw new ToolError('INVALID_ARGUMENT', choice.problem, choice.hint);
         }
+        const typeCheck = choice.from !== undefined ? otherTargetCheck(choice.file, choice.from, host) : undefined;
         const pyocd = await findPyocd(choice.file, host, deadline);
         if (!pyocd.found && pyocd.untried === 0) {
             const tried = pyocd.unusable.length > 0 ? ` (found, but it did not run: ${pyocd.unusable.join(', ')})` : '';
@@ -414,11 +471,21 @@ export async function runFlash(
         if (!pyocd.found || budgetMs < MIN_PROGRAM_MS) {
             return notStarted(waitMs, host.now() - called, pyocd.found !== undefined);
         }
-        // A session may have started while pyOCD was looked up.
+        // A session may have started while pyOCD was looked up: that answer comes first, as before.
         refuseUnderSession(executor);
+        const otherTarget = await typeCheck?.refusal();
+        if (otherTarget !== undefined) {
+            throw otherTarget;
+        }
         const probe = probeSelection(choice.file, host);
         const result = await flashWithPyocd(choice.file, budgetMs, { bin: pyocd.found.bin, probe });
-        return describeFlash(result, budgetMs, `${pyocd.found.version} from ${pyocd.found.from}`, probe);
+        const answer = describeFlash(result, budgetMs, `${pyocd.found.version} from ${pyocd.found.from}`, probe);
+        if (choice.from === undefined) {
+            return answer;
+        }
+        // Programmed as before; the reply says which image it was, since no one named it for the active target.
+        const note = imageNote(choice.file, choice.from);
+        return typeof answer === 'string' ? `${answer}\n${note}` : { ...answer, text: `${answer.text}\n${note}` };
     } finally {
         release();
     }

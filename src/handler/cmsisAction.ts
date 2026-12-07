@@ -147,7 +147,7 @@ import { failedResponseMessage } from '../core/problemFeed';
 import type { ProblemJournal } from '../core/problemJournal';
 import { activeTargetSetOf, solutionAnswerOf } from '../core/solutionAnswers';
 import {
-    acquireSolutionApi, peekSolutionApi, requireV3Method, solutionApiTooOld, solutionTooOldRefusal, V3_UPDATE_HINT, v3Method,
+    acquireSolutionApi, peekSolutionApi, requireV3Method, solutionApiTooOld, solutionGetterMissingRefusal, solutionTooOldRefusal, V3_UPDATE_HINT, v3Method,
     type ApiConvertResult, type SolutionApi,
 } from '../core/solutionApi';
 import { ErrorCode, ToolError, ToolText } from '../core/toolResult';
@@ -648,16 +648,16 @@ const RELEASE_LOOK_MAX_MS = 5_000;
  * `lookMs` for a session, as long as a reservation is still pending: one a
  * session or task took over is released at its end by the window's port
  * watch. A reservation a newer start of this window took over is told that
- * this start is over, so that the port does not come back to it.
+ * this start is over, with or without `lookMs`, so that the port does not
+ * come back to it.
  */
 function releaseFailedStart(issue: Issue, lookMs?: number): void {
     const { executor, host } = issue.context;
     const reservations = issue.portReservations ?? [];
-    if (lookMs !== undefined) {
-        for (const reservation of reservations) {
-            if (reservation.superseded) {
-                reservation.release();
-            }
+    // A rejected command ends its start as surely as its ended job: a reservation taken over is told either way.
+    for (const reservation of reservations) {
+        if (reservation.superseded) {
+            reservation.release();
         }
     }
     const owners = issue.tracker.liveExecutions().filter((execution) => execution.kind === 'run' || execution.kind === 'load' || execution.kind === 'loadRun');
@@ -805,7 +805,7 @@ async function setupsEnded(issue: Pick<Issue, 'tracker' | 'context'>, id: string
         const setups = tracker.setupExecutions();
         const job = tracker.job(id);
         if (setups.length === 0 || !job || isSettled(job.state)) {
-            tracker.release(id);
+            // Released by mayIssueAfterHold, after its query of the active target.
             return true;
         }
         tracker.holdBack(id, setups[setups.length - 1].name);
@@ -813,7 +813,20 @@ async function setupsEnded(issue: Pick<Issue, 'tracker' | 'context'>, id: string
         if (left <= 0) {
             return false;
         }
-        await tracker.waitForEnd(setups.map((setup) => setup.execution), left);
+        // The wait also ends when the job settles meanwhile (stop_build); the setup's waiter is left as it is.
+        let stopped: { dispose(): void } | undefined;
+        const settled = new Promise<void>((wake) => {
+            stopped = tracker.onDidFinishJob((ended) => {
+                if (ended.id === id) {
+                    wake();
+                }
+            });
+        });
+        try {
+            await Promise.race([tracker.waitForEnd(setups.map((setup) => setup.execution), left), settled]);
+        } finally {
+            stopped?.dispose();
+        }
     }
 }
 
@@ -825,17 +838,23 @@ async function setupsEnded(issue: Pick<Issue, 'tracker' | 'context'>, id: string
  * The job is settled with the reason in the last case.
  */
 async function mayIssueAfterHold(issue: Issue, id: string, action: JobAction): Promise<boolean> {
-    const job = issue.tracker.job(id);
-    if (!job || isSettled(job.state) || executionIn(job, 'main') !== undefined) {
-        return false;
+    // Still held during the query of the active target, so that a stop_build meanwhile finds the job and stops it.
+    try {
+        const job = issue.tracker.job(id);
+        if (!job || isSettled(job.state) || executionIn(job, 'main') !== undefined) {
+            return false;
+        }
+        const active = await activeTargetName();
+        if (issue.target !== undefined && active !== undefined && active !== issue.target) {
+            issue.tracker.settle(id, 'not-started', `The active target changed to '${active}' meanwhile, so the ${action} of '${issue.target}' `
+                + 'did not go out.');
+            return false;
+        }
+        const now = issue.tracker.job(id);
+        return now !== undefined && !isSettled(now.state);
+    } finally {
+        issue.tracker.release(id);
     }
-    const active = await activeTargetName();
-    if (issue.target !== undefined && active !== undefined && active !== issue.target) {
-        issue.tracker.settle(id, 'not-started', `The active target changed to '${active}' meanwhile, so the ${action} of '${issue.target}' `
-            + 'did not go out.');
-        return false;
-    }
-    return true;
 }
 
 /**
@@ -920,6 +939,10 @@ async function reportStatus(context: CmsisActionContext, deadline: number): Prom
         const setups = tracker.setupExecutions();
         if (setups.length > 0) {
             await tracker.waitForEnd(setups.map((setup) => setup.execution), deadline - DEADLINE_MARGIN_MS - host.now());
+            // A build that a parallel call started during the wait is now the job in flight: report it.
+            if (tracker.openJobs().length > 0) {
+                return reportStatus(context, deadline);
+            }
         }
         const completing = tracker.recent().find((job) => tracker.isCompleting(job.id));
         if (completing) {
@@ -1652,6 +1675,11 @@ async function whyNoSolution(what: string, queried: string, host: HandlerHost, s
     if (extension !== undefined && solutionApiTooOld(extension)) {
         return solutionTooOldRefusal(what, extension);
     }
+    const api = extension !== undefined ? peekSolutionApi(extension) : undefined;
+    if (extension !== undefined && api !== undefined && v3Method(api, 'getSolutionFile') === undefined) {
+        // A version 3 without the getter: its "no answer" is no "no solution".
+        return solutionGetterMissingRefusal(what, extension, 'getSolutionFile');
+    }
     return noSolutionRefusal(what, queried, await workspaceSolutionFiles(host), folders.map((folder) => folder.name), serverVersion);
 }
 
@@ -1785,6 +1813,33 @@ function rememberActiveSolution(place: SolutionPlace): boolean {
     }
     const selectionFile = path.join(place.folder, '.vscode', 'cmsis.json');
     try {
+        // A .vscode or cmsis.json that is a link must resolve inside the project: it is not written through
+        // to a file elsewhere. Windows writes as before.
+        if (process.platform !== 'win32') {
+            const root = realPathOf(place.folder) ?? place.folder;
+            for (const entry of [path.dirname(selectionFile), selectionFile]) {
+                if (fs.lstatSync(entry, { throwIfNoEntry: false })?.isSymbolicLink()) {
+                    let real: string;
+                    try {
+                        real = fs.realpathSync.native(entry);
+                    } catch (caught) {
+                        logger.warn(`open_solution: could not name ${place.named} as the active solution in ${selectionFile}`,
+                            `${entry} is a link that cannot be resolved: ${failureText(caught)}`);
+                        return false;
+                    }
+                    // Inside: as liesInside() compares, or by the real names exactly, where only a name `..` leads up
+                    // (a folder such as `..settings` lies inside).
+                    const relative = path.relative(root, real);
+                    const inside = liesInside(real, root)
+                        || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
+                    if (!inside) {
+                        logger.warn(`open_solution: could not name ${place.named} as the active solution in ${selectionFile}`,
+                            `${entry} is a link that leads out of ${place.folder}`);
+                        return false;
+                    }
+                }
+            }
+        }
         fs.mkdirSync(path.dirname(selectionFile), { recursive: true });
         const previous = fs.existsSync(selectionFile) ? fs.readFileSync(selectionFile, 'utf8') : '';
         fs.writeFileSync(selectionFile, applyActiveSolution(previous, place.folder, place.named), 'utf8');
@@ -2065,6 +2120,9 @@ export async function runCmsisAction(
         }
     }
 
+    if (action === 'convert' || action === 'refresh') {
+        refuseConvertUnderBuild(tracker, `CMSIS '${action}'${onTarget(active)}`);
+    }
     let switchedFrom: string | undefined;
     if (wanted && !targetMatches(active, wanted)) {
         if (executor.hasDebugSession()) {
@@ -2297,6 +2355,18 @@ function mtimeOf(file: string): number | undefined {
 const CONVERT_LINES = 12;
 
 /**
+ * Refuses a convert or refresh while a build or rebuild runs: its cbuild
+ * converts too, and CMSIS Solution would refresh under it.
+ */
+function refuseConvertUnderBuild(tracker: CmsisJobTracker, what: string): void {
+    const building = BUILD_ACTIONS.map((kind) => tracker.inFlight(kind)).find((job): job is Job => job !== undefined);
+    if (building) {
+        throw new ToolError('TASK_FAILED', `${what} not started: the ${building.action} (job ${building.id}) is still running, and its cbuild converts too.`,
+            'Wait for it with cmsis_action {action:\'status\'}; then repeat the call.');
+    }
+}
+
+/**
  * `convert` and `refresh`: csolution convert of the active target set
  * through API version 3 (`convertSolution`, no build); `refresh` asks for
  * the RTE update, which writes the files a component brings that a build
@@ -2310,12 +2380,7 @@ async function convertSolution(host: HandlerHost, tag: string, deadline: number,
     const what = `CMSIS '${action}'${tag}`;
     const updateRte = action === 'refresh';
     const convert = requireV3Method(peekSolutionApi(host.solutionExtension()) ?? ({} as SolutionApi), 'convertSolution', what);
-    const tracker = host.cmsisJobs();
-    const building = BUILD_ACTIONS.map((kind) => tracker.inFlight(kind)).find((job): job is Job => job !== undefined);
-    if (building) {
-        throw new ToolError('TASK_FAILED', `${what} not started: the ${building.action} (job ${building.id}) is still running, and its cbuild converts too.`,
-            'Wait for it with cmsis_action {action:\'status\'}; then repeat the call.');
-    }
+    refuseConvertUnderBuild(host.cmsisJobs(), what);
     const startedAt = host.now();
     const waitMs = Math.max(1, deadline - DEADLINE_MARGIN_MS - startedAt);
     let result: ApiConvertResult | undefined;
@@ -2353,10 +2418,9 @@ export function convertResult(what: string, result: ApiConvertResult, tookMs: nu
     const texts = (list: unknown): string[] => (Array.isArray(list) ? list.filter((line): line is string => typeof line === 'string' && line.trim().length > 0) : []);
     const errors = texts(result?.logMessages?.errors);
     const warnings = texts(result?.logMessages?.warnings);
-    const all = [...errors.map((line) => `error: ${line.trim()}`), ...warnings.map((line) => `warning: ${line.trim()}`)];
-    if (all.length === 0) {
-        all.push(...texts(result?.toolsOutputMessages).map((line) => line.trim()));
-    }
+    // The tools' output follows: a failure's reason can be only there (a pack download that failed).
+    const all = [...errors.map((line) => `error: ${line.trim()}`), ...warnings.map((line) => `warning: ${line.trim()}`),
+        ...texts(result?.toolsOutputMessages).map((line) => line.trim())];
     const lines = all.slice(0, CONVERT_LINES).map((line) => `  ${line}`);
     if (all.length > CONVERT_LINES) {
         lines.push(`  … ${all.length - CONVERT_LINES} more`);

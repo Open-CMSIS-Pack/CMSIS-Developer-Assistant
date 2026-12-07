@@ -36,22 +36,26 @@ the Apache-2.0 sources, the text of the LLVM exceptions for a source under
 `resources/knowledge/SOURCES.md`, `knowledge:fetch` refreshes it with the
 index, `knowledge:check` and packaging hold it to the lock's hash, and
 `npm run tpip:report` copies its table of sources into TPIP.md.
-Packs and the workspace add their own indexes to it: every pack under the
-pack root and in cpackget's local repository, and the DFP and BSP folders
-the CMSIS Solution extension names for the active target, which reach a
-pack a csolution names with `path:` outside the pack root
-(`KnowledgeHost.packFolders`, filled by `namedPackFolders` in
-`src/core/packDocs/targetDocs.ts`). A file found twice is opened once.
+Packs, the user and the workspace add their own indexes to it, in this
+order: every pack under the pack root and in cpackget's local repository,
+and the DFP and BSP folders the CMSIS Solution extension names for the
+active target, which reach a pack a csolution names with `path:` outside
+the pack root (`KnowledgeHost.packFolders`, filled by `namedPackFolders` in
+`src/core/packDocs/targetDocs.ts`); the user's own index,
+`~/.cmsis/knowledge.db` (`KnowledgeHost.userFolder`), which every window
+reads whatever its workspace; each workspace folder's `.cmsis/knowledge.db`.
+An id is looked up in that order, so the index asked first answers for an id
+that two of them have. A file found twice is opened once.
 
 ## The workspace index, built by the extension
 
-A project keeps its own units as Markdown in `.cmsis/units/` of a workspace
+A project keeps its own units as Markdown in `.cmsis/kb/` of a workspace
 folder; the index is `.cmsis/knowledge.db` beside them, the file the
 knowledge tools already read for a workspace. The extension builds it, so
 that a project needs no Python tool.
 
 - **One format, two builders.** `src/core/knowledge/indexer.ts` writes what
-  `cmsis-knowledge build --workspace` (cmsis-developer-assistant-tools 0.2.0,
+  `cmsis-knowledge build --workspace` (cmsis-developer-assistant-tools 0.2.1,
   format 2, schema 1) writes: the same tables and rows for the units both
   accept. The fixture `src/test/fixtures/knowledge/workspace` carries an index
   the Python tool built, and a test compares the rows of both. The checks
@@ -69,16 +73,52 @@ that a project needs no Python tool.
   with `compileSymptomPattern`, the grammar the reader matches with.
 - **Never half an index.** The new file is written next to the old one and
   renamed over it; the window's open index set is closed first, since
-  Windows refuses to replace an open file. An index with errors is not
-  written, and the old one stays.
+  Windows refuses to replace an open file. Another window's reader cannot be
+  closed from here: when the rename stays refused, the rows go into the old
+  file in one transaction (`rewriteIndex`), which a reader sees whole or not
+  at all, and the other window opens the file again at its next call, since
+  its size or time changed. An index with errors is not written, and the old
+  one stays.
 - **Asked, not done.** `src/workspaceKnowledge.ts` checks each folder at
   activation, when a folder is added and a moment after a unit changes
   (`indexState`: missing, or older than the newest file or folder under
-  `.cmsis/units`, so a deleted unit counts). A missing or stale index gets one
+  `.cmsis/kb`, so a deleted unit counts). A missing or stale index gets one
   notification that offers the build; *Not Now* and a failed build are not
-  asked again until a unit changes. The findings go to the Problems view by
+  asked again in this window until a unit changes. The findings go to the Problems view by
   unit file and line. The command **Build Workspace Knowledge Index** builds
-  on demand.
+  on demand. A build ends when the index is written: the notification of its
+  result is shown and not waited for, because VS Code settles a notification
+  only when somebody closes it (issue #163). When a workspace folder's
+  `.cmsis` is a link whose real place lies outside the folder, the index is
+  written where it leads, and that notification names the real place, taken
+  at the write (`linkedTo`) and shown as plain text (POSIX only; not for the
+  user's own `~/.cmsis`, which a dotfiles set-up may link). After a build that wrote the
+  index, units dated ahead of the clock leave it older than they are; that
+  state counts as asked about, so the build is not offered again for it.
+- **One name, no migration.** The previews named the folder `.cmsis/units`
+  (issue #164). A workspace folder that has it and no `.cmsis/kb` is told to
+  rename it (`unitsFolderBefore`), once per window and by the command. The
+  old folder is never read and never moved; an index built from it is still
+  opened, since the index file kept its name.
+- **The user's own units.** `.cmsis/kb` of the home folder is built by the
+  same builder into `~/.cmsis/knowledge.db`, beside the user's documents
+  (`~/.cmsis/docs.yml`): the same format (`info.scope` stays `workspace`),
+  nothing scoped. The command **Build User Knowledge Index** builds it, and
+  the question of a workspace folder offers it. Every window sees those
+  units, so the question is one for all of them: the window that has the
+  focus asks, one without it looks again when it gets the focus, and the
+  state asked about is kept in `globalState` (`USER_ASKED_KEY`), where the
+  other windows and the next start find it. A watcher of its own tells of
+  changes, since the units lie outside the workspace.
+  Every window reads that file, so a build in one window meets the open
+  readers of the others, which is what the rewrite in place is for. A
+  workspace's index is built against the user's (its ids are relation
+  targets, and a workspace unit with one of them gets a warning), the user's
+  own against the core index and the packs only, since it is read in every
+  workspace (`knownIndexFiles(withUser)`). All builds share one collection
+  in the Problems view; a build clears the entries under its own units
+  folder and no others, because the home folder holds the workspace folders.
+  The home folder opened as a workspace folder is the user's folder, once.
 
 - **Knowledge first.** A skill is loaded because its description matches
   the task; a knowledge unit is not. So after the tool rules, the instructions
@@ -142,12 +182,13 @@ that a project needs no Python tool.
   pack's, the workspace's) gives the lines it gave before.
 - **The reply says what it leaves out.** A node can have hundreds of
   relations, and `knowledge_expand` prints 40. The header of a cut list
-  names every relation of the node with its count (`relationCountsOf`), so
+  without `relation` names every relation of the node with its count (`relationCountsOf`), so
   that the agent knows which `relation` narrows it, and says the order when
   read links are among the lines. The quotes of a read link, which say why
   it is there, are shown for one relation only: under every line of a
   mixed list they would double the reply, and `neighbours()` reads them
-  only when asked. `knowledge_get` names the read links of a unit by their
+  only when asked; a quote over 300 characters is cut, never inside a
+  character, in the text and in the structured reply alike. `knowledge_get` names the read links of a unit by their
   counts, because the stated relations of the frontmatter are all that it
   shows, and a section of a manual has none: nothing else would point from
   it to `knowledge_expand`. The browser draws a read link dashed, in the
@@ -237,9 +278,9 @@ nothing. The browser and the tools both use the mandatory knowledge index.
 | ---- | ---- |
 | `src/core/knowledge/store.ts` | `KnowledgeReader`, `KnowledgeIndex` (one file: the SQL over `nodes`, `edges`, `nodes_fts`), `KnowledgeSet` (several, merged) |
 | `src/core/knowledge/symptomPattern.ts` | The restricted symptom grammar and bounded, non-backtracking matcher |
-| `src/core/knowledge/packIndexes.ts` | Where pack and workspace indexes are found (`PACK_INDEX`, `WORKSPACE_INDEX`), the folders of the active target's packs included (`packFolderIndexes`) |
-| `src/core/knowledge/indexer.ts` | The workspace index builder: `buildWorkspaceIndex`, `indexState`, the unit checks |
-| `src/workspaceKnowledge.ts` | When to ask for a build, the command, the Problems view |
+| `src/core/knowledge/packIndexes.ts` | Where the indexes of packs, the user and the workspace are found (`PACK_INDEX`, `WORKSPACE_INDEX`, `userIndexes`), the folders of the active target's packs included (`packFolderIndexes`) |
+| `src/core/knowledge/indexer.ts` | The index builder of a workspace folder and of the home folder: `buildWorkspaceIndex`, `indexState`, the unit checks, `rewriteIndex` |
+| `src/workspaceKnowledge.ts` | When to ask for a build, the two commands, the Problems view |
 | `src/core/knowledge/search.ts` | `searchKnowledge`, `contextEntities`, `inScope`, `appliesIn`, `isIncomplete`, `knownMessages` |
 | `src/core/knowledge/projectFacts.ts` | The facts of the active target |
 | `src/knowledgeHandler.ts` | `handleKnowledgeSearch`, `handleKnowledgeGet`, `handleKnowledgeExpand`, the reply texts |

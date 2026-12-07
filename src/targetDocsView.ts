@@ -72,24 +72,36 @@ export function needsAttention(doc: DocRef): boolean {
     return !doc.cached && doc.source === 'web' && (doc.service?.requested !== undefined || doc.fetchFailure !== undefined);
 }
 
-class TargetDocsProvider implements vscode.TreeDataProvider<Node> {
+/** The tree of the view: the current target's documents by group. Exported for its tests. */
+export class TargetDocsProvider implements vscode.TreeDataProvider<Node> {
     private readonly changed = new vscode.EventEmitter<Node | undefined>();
     readonly onDidChangeTreeData = this.changed.event;
     private docs: DocRef[] = [];
     private note: string | undefined;
+    /** The number of the newest reload: only its answer is shown. */
+    private newest = 0;
     view: vscode.TreeView<Node> | undefined;
 
     constructor(private readonly handlers: PackDocsHandlers) {}
 
     async reload(): Promise<void> {
+        const mine = ++this.newest;
+        let docs: DocRef[];
+        let note: string | undefined;
         try {
             const target = await this.handlers.docs.inspectTarget({});
-            this.docs = target.docs;
-            this.note = target.error;
+            docs = target.docs;
+            note = target.error;
         } catch (caught) {
-            this.docs = [];
-            this.note = caught instanceof Error ? caught.message : String(caught);
+            docs = [];
+            note = caught instanceof Error ? caught.message : String(caught);
         }
+        // A reload that started later, after a target switch, may have answered first: it stands.
+        if (mine !== this.newest) {
+            return;
+        }
+        this.docs = docs;
+        this.note = note;
         const open = this.docs.filter(needsAttention).length;
         if (this.view) {
             this.view.badge = open > 0 ? { value: open, tooltip: `${open} document${open === 1 ? '' : 's'} the agent asked for` } : undefined;
@@ -213,10 +225,16 @@ export function registerTargetDocsView(context: vscode.ExtensionContext, handler
     provider.view = view;
     const refresh = (): void => { void provider.reload(); };
     let serviceListener: vscode.Disposable | undefined;
+    let newestSubscription = 0;
     const subscribe = async (): Promise<void> => {
+        const mine = ++newestSubscription;
         serviceListener?.dispose();
+        serviceListener = undefined;
         const service = (await handlers.docs.serviceContext())?.service;
-        serviceListener = service ? service.onDidChangeDocuments(refresh) : undefined;
+        // Of two calls that overlap, only the newest listens: the other's listener would be lost and never disposed.
+        if (mine === newestSubscription) {
+            serviceListener = service ? service.onDidChangeDocuments(refresh) : undefined;
+        }
     };
     const docOf = (node: unknown): DocRef | undefined => (node && (node as Item).kind === 'doc' ? provider.find((node as Item).doc.id) ?? (node as Item).doc : undefined);
     const report = (title: string, text: string): void => {
@@ -265,7 +283,8 @@ export function registerTargetDocsView(context: vscode.ExtensionContext, handler
         vscode.commands.registerCommand(`${COMMAND}.remove`, async (node: unknown) => {
             const doc = docOf(node);
             const context = await handlers.docs.serviceContext();
-            if (!doc?.service || !context) { return; }
+            // A project row without the csolution would reach the user's own entry of that name.
+            if (!doc?.service || !context || (doc.service.scope === 'project' && !context.solution)) { return; }
             const answer = await vscode.window.showWarningMessage(`Remove "${doc.title}" from the target's documents?`, {
                 modal: true,
                 detail: doc.service.scope === 'project' ? 'The entry is removed from the project\'s .cmsis/docs.yml. The file itself stays where it is.'
@@ -279,7 +298,7 @@ export function registerTargetDocsView(context: vscode.ExtensionContext, handler
         vscode.commands.registerCommand(`${COMMAND}.dismiss`, async (node: unknown) => {
             const doc = docOf(node);
             const context = await handlers.docs.serviceContext();
-            if (!doc?.service || !context) { return; }
+            if (!doc?.service || !context || (doc.service.scope === 'project' && !context.solution)) { return; }
             await context.service.clearRequest(doc.service.parent, doc.service.name, doc.service.scope === 'project' ? context.solution : undefined);
             refresh();
         }),
@@ -305,6 +324,13 @@ export function registerTargetDocsView(context: vscode.ExtensionContext, handler
     }
 }
 
+/** Whether `file` lies inside `folder`; `paths` is the path module of the platform (`path.win32` in a test). */
+export function insideFolder(folder: string, file: string, paths: typeof path = path): boolean {
+    const relative = paths.relative(folder, file);
+    // On Windows a file on another drive has no relative path: relative() answers the file's own.
+    return !relative.startsWith('..') && !paths.isAbsolute(relative);
+}
+
 /**
  * Add a document to the target: a file or a URL, its parent (device, board,
  * core, pack, vendor, all targets), and for a file inside the project or a
@@ -314,7 +340,7 @@ export function registerTargetDocsView(context: vscode.ExtensionContext, handler
 export async function addDocument(handlers: PackDocsHandlers): Promise<void> {
     const context = await handlers.docs.serviceContext();
     if (!context) {
-        void vscode.window.showWarningMessage('CMSIS Developer Assistant: no target resolves in this window, or the document service is off (setting packDocs.documentService).');
+        void vscode.window.showWarningMessage('CMSIS Developer Assistant: no target resolves in this window.');
         return;
     }
     const what = await vscode.window.showQuickPick([
@@ -334,7 +360,7 @@ export async function addDocument(handlers: PackDocsHandlers): Promise<void> {
     if (!parent) { return; }
     let scope: DocScope = 'user';
     const projectDir = context.solution ? path.dirname(context.solution) : undefined;
-    const insideProject = projectDir !== undefined && (!what.file || !path.relative(projectDir, source).startsWith('..'));
+    const insideProject = projectDir !== undefined && (!what.file || insideFolder(projectDir, source));
     if (insideProject) {
         const picked = await vscode.window.showQuickPick([
             { label: 'For me', description: 'this machine only (default)', scope: 'user' as DocScope },
@@ -347,8 +373,15 @@ export async function addDocument(handlers: PackDocsHandlers): Promise<void> {
     if (title === undefined) { return; }
     const category = await vscode.window.showQuickPick(['manual', 'overview', 'schematic', 'setup', 'other'], { title: 'Category' });
     if (!category) { return; }
+    // A project write goes only into a csolution that is still the project's: another checkout's may have stopped being active.
+    if (scope === 'project' && (await handlers.docs.serviceContext())?.solution !== context.solution) {
+        void vscode.window.showWarningMessage('CMSIS Developer Assistant: the csolution is no longer the active project; nothing was added. Add the document again.');
+        return;
+    }
     try {
-        const info = await context.service.addDocument(parent.parent, source, { title: title.trim() || undefined, category, scope, ...(scope === 'project' ? { solution: context.solution } : {}) });
+        // A user's document of the device goes under the item CMSIS Solution's view looks the device up by, as fetch_doc files it.
+        const filed = scope === 'user' ? handlers.docs.filingParent(parent.parent, what.file ? path.resolve(source) : source, context.filing) : parent.parent;
+        const info = await context.service.addDocument(filed, source, { title: title.trim() || undefined, category, scope, ...(scope === 'project' ? { solution: context.solution } : {}) });
         const listed = (await handlers.docs.inspectTarget({})).docs.find((doc) => doc.service?.name === info.name && parentKey(doc.service.parent) === parentKey(info.parent));
         if (listed && listed.path && !listed.unsupported) {
             const loaded = await handlers.docs.indexDocument(listed);

@@ -424,6 +424,115 @@ suite('the emulator in CMSIS Solution\'s folder: docs.yml shared, docs.xtra.yml 
         assert.deepStrictEqual(await service.getRequests(), []);
     });
 
+    test('with packDocs.inventoryRequests off a request stays beside docs.yml: no error line, still listed and asked for; on, the line as before', async () => {
+        let mirror = false;
+        const quiet = new EmulatedDocumentService({ root, engine: fakeEngine([]), watch: false, mirrorRequests: () => mirror });
+        try {
+            const board = (): Record<string, unknown> => read().docs.boards[0].docs![0];
+            const reason = 'Requested by the agent: J3 pinout';
+            await quiet.addDocument(BOARD, WALL, { title: 'Schematic' });
+            await quiet.requestDocument(BOARD, WALL, { by: 'agent', reason });
+            assert.strictEqual(board().error, undefined, 'off: docs.yml gets no error line');
+            assert.strictEqual((await quiet.getDocuments(BOARD))[0].requested?.reason, reason, 'the request is kept in docs.xtra.yml');
+            assert.deepStrictEqual((await quiet.getRequests()).map((doc) => doc.name), [WALL]);
+            mirror = true;
+            await quiet.addDocument(BOARD, WALL, { category: 'schematic' });
+            assert.strictEqual(board().error, undefined, 'the setting decides when a request is made, not at every write');
+            await quiet.requestDocument(BOARD, WALL, { by: 'agent', reason });
+            assert.strictEqual(board().error, reason, 'on: a request shows its line, as before');
+            mirror = false;
+            await quiet.addDocument(BOARD, WALL, { category: 'layout' });
+            assert.strictEqual(board().error, reason, 'off: a line shown before stays while its request is open');
+            await quiet.requestDocument(BOARD, WALL, { by: 'agent', reason });
+            assert.strictEqual(board().error, undefined, 'off: a request made again takes the line the service wrote off');
+            assert.deepStrictEqual((await quiet.getRequests()).map((doc) => doc.name), [WALL]);
+            // An error CMSIS Solution wrote itself is not the service's: it stays.
+            const changed = read();
+            changed.docs.boards[0].docs![0].error = 'Download failed';
+            fs.writeFileSync(inventory, dump(changed));
+            await quiet.addDocument(BOARD, WALL, { category: 'schematic' });
+            assert.strictEqual(board().error, 'Download failed');
+        } finally {
+            quiet.dispose();
+        }
+    });
+
+    test('two windows with different mirror settings: each decides only for the requests it makes', async () => {
+        const OTHER = 'https://www.vendor.com/protected/layout.pdf';
+        const shown = new EmulatedDocumentService({ root, engine: fakeEngine([]), watch: false, mirrorRequests: () => true });
+        const quiet = new EmulatedDocumentService({ root, engine: fakeEngine([]), watch: false, mirrorRequests: () => false });
+        try {
+            const error = (name: string): unknown => read().docs.boards[0].docs!.find((doc) => doc.name === name)?.error;
+            await shown.addDocument(BOARD, WALL, { title: 'Schematic' });
+            await shown.addDocument(BOARD, OTHER, { title: 'Layout' });
+            await shown.requestDocument(BOARD, WALL, { by: 'agent', reason: 'Requested by the agent: J3 pinout' });
+            await quiet.requestDocument(BOARD, OTHER, { by: 'agent', reason: 'Requested by the agent: layout' });
+            assert.deepStrictEqual([error(WALL), error(OTHER)], ['Requested by the agent: J3 pinout', undefined]);
+            await quiet.addDocument(BOARD, 'https://example.com/third.pdf', { title: 'Third' });
+            assert.strictEqual(error(WALL), 'Requested by the agent: J3 pinout', 'the quiet window keeps the other window\'s line');
+            await shown.addDocument(BOARD, 'https://example.com/fourth.pdf', { title: 'Fourth' });
+            assert.strictEqual(error(OTHER), undefined, 'the showing window does not publish the quiet window\'s request');
+            await quiet.requestDocument(BOARD, WALL, { by: 'agent', reason: 'Requested by the agent: J3 pinout' });
+            assert.strictEqual(error(WALL), undefined, 'a request made again with the mirror off takes the line off');
+            await shown.clearRequest(BOARD, OTHER);
+            assert.deepStrictEqual((await quiet.getRequests()).map((doc) => doc.name), [WALL]);
+        } finally {
+            shown.dispose();
+            quiet.dispose();
+        }
+    });
+
+    test('an error line the user typed with the request\'s own text is not taken for the service\'s: switching the mirror off keeps it', async () => {
+        let mirror = true;
+        const quiet = new EmulatedDocumentService({ root, engine: fakeEngine([]), watch: false, mirrorRequests: () => mirror });
+        try {
+            const board = (): Record<string, unknown> => read().docs.boards[0].docs![0];
+            const reason = 'Requested by the agent: J3 pinout';
+            await quiet.addDocument(BOARD, WALL, { title: 'Schematic' });
+            const typed = read();
+            typed.docs.boards[0].docs![0].error = reason;
+            fs.writeFileSync(inventory, dump(typed));
+            await quiet.requestDocument(BOARD, WALL, { by: 'agent', reason });
+            assert.strictEqual(board().error, reason);
+            mirror = false;
+            await quiet.addDocument(BOARD, WALL, { category: 'layout' });
+            assert.strictEqual(board().error, reason, 'the user\'s line stays');
+        } finally {
+            quiet.dispose();
+        }
+    });
+
+    test('a lock another window holds is waited for: taken when it goes in time, else held after the wait', async function () {
+        this.timeout(15_000);
+        const lock = `${inventory}.lock`;
+        fs.writeFileSync(lock, '1');
+        const started = Date.now();
+        await assert.rejects(service.addDocument(BOARD, WALL, { title: 'Schematic' }), /docs\.yml\.lock is held by another window/);
+        assert.ok(Date.now() - started >= 5_000, `${Date.now() - started} ms`);
+        const gone = setTimeout(() => fs.rmSync(lock, { force: true }), 300);
+        try {
+            const added = await service.addDocument(BOARD, WALL, { title: 'Schematic' });
+            assert.strictEqual(added.title, 'Schematic');
+        } finally {
+            clearTimeout(gone);
+            fs.rmSync(lock, { force: true });
+        }
+    });
+
+    test('a lock that cannot be created, in a read-only folder, is an error after a few tries, not a wait without end', async function () {
+        if (process.platform === 'win32' || process.getuid?.() === 0) {
+            this.skip(); // a folder mode keeps out neither Windows nor root
+        }
+        fs.chmodSync(root, 0o555);
+        const started = Date.now();
+        try {
+            await assert.rejects(service.addDocument(BOARD, WALL, { title: 'Schematic' }), /docs\.yml\.lock cannot be created/);
+        } finally {
+            fs.chmodSync(root, 0o755);
+        }
+        assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
+    });
+
     test('a document added in the CMSIS view is the service\'s: listed, and removed with its folder', async () => {
         const copy = path.join(root, 'docs', 'STMicroelectronics', 'STM32U585AIIx', 'bmi270', 'bmi270.pdf');
         fs.mkdirSync(path.dirname(copy), { recursive: true });
@@ -437,6 +546,50 @@ suite('the emulator in CMSIS Solution\'s folder: docs.yml shared, docs.xtra.yml 
         assert.ok(await service.removeDocument(DEVICE, listed.name));
         assert.ok(!fs.existsSync(path.dirname(copy)), 'the folder goes, with the index beside the copy');
         assert.deepStrictEqual(read().docs.devices[0].docs!.map((doc) => doc.title), ['STM32U5 reference manual', 'Errata']);
+    });
+
+    test('a copy\'s folder that a link in docs/ leads out to is not removed with the document: the copy goes, the user\'s files stay', async function () {
+        if (process.platform === 'win32' || process.getuid?.() === 0) {
+            this.skip(); // links need rights on Windows; root is not the user
+        }
+        const addRow = (name: string, copy: string): void => {
+            const changed = read();
+            changed.docs.devices[0].docs!.push({ name, title: path.basename(copy), path: copy, mode: 'user' });
+            fs.writeFileSync(inventory, dump(changed));
+        };
+        // The user moved a device's folder to another disk and left a link in its place.
+        const moved = path.join(`${root}-files`, 'moved');
+        fs.mkdirSync(path.join(moved, 'bmi270'), { recursive: true });
+        fs.writeFileSync(path.join(moved, 'bmi270', 'bmi270.pdf'), PDF);
+        fs.writeFileSync(path.join(moved, 'bmi270', 'keep-me.txt'), 'mine');
+        fs.mkdirSync(path.join(root, 'docs', 'STMicroelectronics'), { recursive: true });
+        fs.symlinkSync(moved, path.join(root, 'docs', 'STMicroelectronics', 'STM32U585AIIx'));
+        addRow('/home/me/Downloads/bmi270.pdf', path.join(root, 'docs', 'STMicroelectronics', 'STM32U585AIIx', 'bmi270', 'bmi270.pdf'));
+        assert.ok(await service.removeDocument(DEVICE, '/home/me/Downloads/bmi270.pdf'));
+        assert.ok(!(await service.getDocuments(DEVICE)).some((doc) => doc.name === '/home/me/Downloads/bmi270.pdf'), 'the row goes');
+        assert.ok(!fs.existsSync(path.join(moved, 'bmi270', 'bmi270.pdf')), 'the copy goes');
+        assert.ok(fs.existsSync(path.join(moved, 'bmi270', 'keep-me.txt')), 'the other file in that folder stays');
+        // A link that leads to another place in docs/ is the store: the folder goes, as before.
+        fs.mkdirSync(path.join(root, 'docs', 'real', 'lis2', 'nested'), { recursive: true });
+        fs.writeFileSync(path.join(root, 'docs', 'real', 'lis2', 'lis2.pdf'), PDF);
+        fs.symlinkSync(path.join(root, 'docs', 'real'), path.join(root, 'docs', 'inner'));
+        addRow('/home/me/Downloads/lis2.pdf', path.join(root, 'docs', 'inner', 'lis2', 'lis2.pdf'));
+        assert.ok(await service.removeDocument(DEVICE, '/home/me/Downloads/lis2.pdf'));
+        assert.ok(!fs.existsSync(path.join(root, 'docs', 'real', 'lis2')), 'a folder inside the store goes');
+        // The store reached through a linked home folder: the folder goes, as before.
+        const linked = path.join(`${root}-files`, 'linked-home');
+        fs.symlinkSync(root, linked);
+        const through = new EmulatedDocumentService({ root: linked, engine: fakeEngine([]) });
+        try {
+            fs.rmSync(path.join(root, 'docs', 'STMicroelectronics', 'STM32U585AIIx'));
+            fs.mkdirSync(path.join(root, 'docs', 'STMicroelectronics', 'STM32U585AIIx', 'icm'), { recursive: true });
+            fs.writeFileSync(path.join(root, 'docs', 'STMicroelectronics', 'STM32U585AIIx', 'icm', 'icm.pdf'), PDF);
+            addRow('/home/me/Downloads/icm.pdf', path.join(linked, 'docs', 'STMicroelectronics', 'STM32U585AIIx', 'icm', 'icm.pdf'));
+            assert.ok(await through.removeDocument(DEVICE, '/home/me/Downloads/icm.pdf'));
+            assert.ok(!fs.existsSync(path.join(root, 'docs', 'STMicroelectronics', 'STM32U585AIIx', 'icm')), 'the folder goes through the linked home');
+        } finally {
+            through.dispose();
+        }
     });
 
     test('a download whose file another window moved to the copy\'s name first still resolves, without an error on the document', async () => {
@@ -504,6 +657,64 @@ suite('the emulator in CMSIS Solution\'s folder: docs.yml shared, docs.xtra.yml 
         assert.strictEqual((await service.downloadDocument(DEVICE, second)).path, two.path, 'a second download goes into the same folder');
     });
 
+    test('Remove never follows a copy folder that is itself a link into the user\'s own file: the link goes, the original stays', async function () {
+        if (process.platform === 'win32' || process.getuid?.() === 0) {
+            this.skip(); // links need rights on Windows; root is not the user
+        }
+        // The device folder lies on another disk, and its document folder there is a link to the folder of the user's original.
+        const device = path.join(`${root}-files`, 'device');
+        const originals = path.join(`${root}-files`, 'originals');
+        fs.mkdirSync(device, { recursive: true });
+        fs.mkdirSync(originals, { recursive: true });
+        fs.writeFileSync(path.join(originals, 'manual.pdf'), PDF);
+        fs.symlinkSync(originals, path.join(device, 'manual'));
+        fs.mkdirSync(path.join(root, 'docs', 'STMicroelectronics'), { recursive: true });
+        fs.symlinkSync(device, path.join(root, 'docs', 'STMicroelectronics', 'STM32U585AIIx'));
+        const added = await service.addDocument(DEVICE, path.join(originals, 'manual.pdf'));
+        assert.strictEqual(fs.realpathSync(added.path!), fs.realpathSync(path.join(originals, 'manual.pdf')), 'no copy was made: it is the original');
+        assert.ok(await service.removeDocument(DEVICE, added.name));
+        assert.ok(fs.existsSync(path.join(originals, 'manual.pdf')), 'the user\'s original stays');
+        assert.ok(!fs.existsSync(path.join(device, 'manual')), 'the folder link goes, as before');
+    });
+
+    test('a copy folder reached through another name of the store is the store\'s: Remove takes the folder with its index', async function () {
+        const alias = `/System/Volumes/Data${fs.realpathSync(root)}`;
+        if (process.platform !== 'darwin' || process.getuid?.() === 0 || !fs.existsSync(alias)) {
+            this.skip(); // a second name of the same folder without root rights: the firmlinked data volume of macOS
+        }
+        const real = path.join(root, 'docs', 'real', 'manual');
+        fs.mkdirSync(real, { recursive: true });
+        fs.writeFileSync(path.join(real, 'manual.pdf'), PDF);
+        fs.writeFileSync(path.join(real, 'manual.pdf.idx.json'), '{}');
+        fs.mkdirSync(path.join(root, 'docs', 'STMicroelectronics'), { recursive: true });
+        fs.symlinkSync(path.join(alias, 'docs', 'real'), path.join(root, 'docs', 'STMicroelectronics', 'STM32U585AIIx'));
+        const changed = read();
+        changed.docs.devices[0].docs!.push({ name: '/home/me/Downloads/manual.pdf', title: 'manual.pdf', mode: 'user',
+            path: path.join(root, 'docs', 'STMicroelectronics', 'STM32U585AIIx', 'manual', 'manual.pdf') });
+        fs.writeFileSync(inventory, dump(changed));
+        assert.ok(await service.removeDocument(DEVICE, '/home/me/Downloads/manual.pdf'));
+        assert.ok(!fs.existsSync(real), 'the folder goes with the index beside the copy, as before');
+    });
+
+    test('a project Remove keeps other files in a project copy folder that a link in docs/ leads out to', async function () {
+        if (process.platform === 'win32' || process.getuid?.() === 0) {
+            this.skip(); // links need rights on Windows; root is not the user
+        }
+        const solution = path.join(`${root}-files`, 'project', 'Blinky.csolution.yml');
+        fs.mkdirSync(path.dirname(solution), { recursive: true });
+        fs.writeFileSync(solution, 'solution:\n');
+        const elsewhere = path.join(`${root}-files`, 'elsewhere');
+        fs.mkdirSync(elsewhere, { recursive: true });
+        fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
+        fs.symlinkSync(elsewhere, path.join(root, 'docs', 'projects'));
+        await service.addDocument(DEVICE, RM, { scope: 'project', solution });
+        const copy = (await service.importDocument(DEVICE, RM, local('rm0456-rev6.pdf'), solution)).path!;
+        assert.ok(fs.realpathSync(copy).startsWith(`${fs.realpathSync(elsewhere)}${path.sep}`), copy);
+        fs.writeFileSync(path.join(path.dirname(copy), 'keep-me.txt'), 'mine');
+        assert.ok(await service.removeDocument(DEVICE, RM, solution));
+        assert.deepStrictEqual(fs.readdirSync(path.dirname(copy)), ['keep-me.txt'], 'the copy goes, the other file stays');
+    });
+
     test('CMSIS Solution writes docs.yml between the read and the write: the change is applied to what it wrote', async () => {
         await service.addDocument(DEVICE, RM);
         service.dispose();
@@ -530,6 +741,27 @@ suite('the emulator in CMSIS Solution\'s folder: docs.yml shared, docs.xtra.yml 
         await assert.rejects(service.addDocument(DEVICE, RM), /is not a document inventory/);
         assert.strictEqual(fs.readFileSync(inventory, 'utf-8'), '- just: a list\n');
         assert.ok(!fs.existsSync(path.join(root, 'docs.xtra.yml')));
+    });
+
+    test('a write does not widen docs.yml and docs.xtra.yml beyond the group and other bits the user gave them; a file of the default mode keeps it', async function () {
+        const state = path.join(root, 'docs.xtra.yml');
+        const mode = (file: string): number => fs.statSync(file).mode & 0o777;
+        const probe = path.join(root, 'default-mode');
+        fs.writeFileSync(probe, '');
+        const fresh = mode(probe); // what a new file gets under this process's umask
+        fs.rmSync(probe);
+        if (process.platform === 'win32' || process.getuid?.() === 0 || (fresh & 0o077) === 0) {
+            this.skip(); // no POSIX modes on Windows; root reads anything; this umask makes every file private already
+        }
+        await service.addDocument(BOARD, WALL, { title: 'Schematic' });
+        await service.requestDocument(BOARD, WALL, { by: 'agent', reason: 'J3 pinout' });
+        assert.deepStrictEqual([mode(inventory), mode(state)], [fresh, fresh], 'a file of the default mode keeps it');
+        fs.chmodSync(inventory, 0o600);
+        fs.chmodSync(state, 0o600);
+        await service.requestDocument(BOARD, WALL, { by: 'agent', reason: 'J3 pinout and the jumpers' });
+        assert.match(fs.readFileSync(inventory, 'utf-8'), /the jumpers/, 'docs.yml was written');
+        assert.match(fs.readFileSync(state, 'utf-8'), /the jumpers/, 'docs.xtra.yml was written');
+        assert.deepStrictEqual([mode(inventory), mode(state)], [fresh & 0o600, fresh & 0o600]);
     });
 });
 
@@ -632,6 +864,50 @@ suite('the emulator and a project\'s .cmsis/docs.yml: changed in place, watched 
             'an item that carries more than its key stays when its last document goes');
         assert.deepStrictEqual([removed.commons, removed.boards, removed.sensors], [before.commons, before.boards, before.sensors]);
         assert.ok(fs.existsSync(local), 'the project\'s file is never deleted');
+    });
+
+    test('a project whose .cmsis is a link to the user\'s folder keeps no project documents there; a link to another folder does', async function () {
+        if (process.platform === 'win32' || process.getuid?.() === 0) {
+            this.skip(); // links need rights on Windows; root is not the user
+        }
+        const { service } = aWindow(false);
+        const root = path.join(base, 'home', '.cmsis');
+        const user = '# the user\'s own comment\ndocs:\n  boards:\n    - board: STMicroelectronics::B-U585I-IOT02A:C\n      docs:\n        - name: docs/b.pdf\n          title: Mine\n';
+        fs.mkdirSync(root, { recursive: true });
+        fs.writeFileSync(path.join(root, 'docs.yml'), user);
+        const local = path.join(path.dirname(solution), 'docs', 'b.pdf');
+        fs.mkdirSync(path.dirname(local), { recursive: true });
+        fs.writeFileSync(local, PDF);
+        const dotCmsis = path.dirname(projectInventoryFile(solution));
+        fs.symlinkSync(root, dotCmsis);
+        await assert.rejects(service.addDocument(BOARD, local, { title: 'Theirs', scope: 'project', solution }), /is the user's inventory/);
+        assert.strictEqual(fs.readFileSync(path.join(root, 'docs.yml'), 'utf-8'), user, 'the user\'s docs.yml keeps every byte');
+        // A link to a folder that is not the user's is the project's folder, as before.
+        fs.rmSync(dotCmsis);
+        fs.mkdirSync(path.join(base, 'shared'));
+        fs.symlinkSync(path.join(base, 'shared'), dotCmsis);
+        await service.addDocument(BOARD, local, { title: 'Theirs', scope: 'project', solution });
+        assert.match(fs.readFileSync(path.join(base, 'shared', 'docs.yml'), 'utf-8'), /name: docs\/b\.pdf/);
+        assert.strictEqual(fs.readFileSync(path.join(root, 'docs.yml'), 'utf-8'), user);
+    });
+
+    test('a project .cmsis that leads to the user\'s folder by another name of it is refused too, and the reason names the link', async function () {
+        const root = path.join(base, 'home', '.cmsis');
+        const alias = `/System/Volumes/Data${root}`;
+        fs.mkdirSync(root, { recursive: true });
+        if (process.platform !== 'darwin' || process.getuid?.() === 0 || !fs.existsSync(alias)) {
+            this.skip(); // a second name of the same folder without root rights: the firmlinked data volume of macOS
+        }
+        const { service } = aWindow(false);
+        const user = 'docs:\n  boards:\n    - board: STMicroelectronics::B-U585I-IOT02A:C\n      docs:\n        - name: docs/b.pdf\n          title: Mine\n';
+        fs.writeFileSync(path.join(root, 'docs.yml'), user);
+        const local = path.join(path.dirname(solution), 'docs', 'b.pdf');
+        fs.mkdirSync(path.dirname(local), { recursive: true });
+        fs.writeFileSync(local, PDF);
+        fs.symlinkSync(alias, path.dirname(projectInventoryFile(solution)));
+        await assert.rejects(service.addDocument(BOARD, local, { title: 'Theirs', scope: 'project', solution }),
+            /is the user's inventory through a link of the project's \.cmsis/);
+        assert.strictEqual(fs.readFileSync(path.join(root, 'docs.yml'), 'utf-8'), user);
     });
 
     test('the first project document, added by another window into a .cmsis folder that was not there, is announced', async function () {

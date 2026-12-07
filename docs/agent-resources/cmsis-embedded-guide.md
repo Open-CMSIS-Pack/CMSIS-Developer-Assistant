@@ -94,7 +94,7 @@ When a `step_*` does not stop in time, the server tries a recovery pause and rep
 | `read_core_registers` | Read all Cortex-M core registers (R0–R15, xPSR, MSP, PSP, CONTROL, FAULTMASK, BASEPRI, PRIMASK) |
 | `read_peripheral_register` | Read peripheral registers via SVD data or memory fallback |
 | `diagnose_fault` | One-call triage: CFSR/HFSR/DFSR/AFSR decoded bit by bit with BFAR/MMFAR, stacked frame, top frames, resolved address, hypotheses |
-| `lookup_peripheral` | SVD queries without a session or target access: register map, address → register, the bit fields of one register (`register`) |
+| `lookup_peripheral` | SVD queries without a session or target access: register map, address → register, the bit fields of one register (`name` and `register`) |
 | `get_device_info` | Debug session info (target, GDB server, program, cbuild-run reference) |
 | `get_call_stack` | Full DAP stackTrace with frame IDs |
 | `get_threads` | DAP threads / RTOS tasks |

@@ -619,7 +619,8 @@ export class CmsisJobTracker {
                 continue;
             }
             const main = executionIn(job, 'main');
-            const live = main ? this.live.get(main.key) : undefined;
+            // Only the build the call's command returned: one that took the place of a held job is the user's.
+            const live = main && job.identity === main.key ? this.live.get(main.key) : undefined;
             if (live && factsOf(live.execution)?.type === BUILD_TASK_TYPE) {
                 own.push(live.execution);
             }

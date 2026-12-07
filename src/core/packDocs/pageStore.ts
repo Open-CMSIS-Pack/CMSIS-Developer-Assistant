@@ -52,7 +52,10 @@
  *   <storageDir>/web/<id path>/doc.{pdf,pages.jsonl,meta.json,idx.json} + fetch.json   fetched web documents
  *
  * A document is re-extracted when its size or mtime changed. Concurrent
- * requests for the same document share one extraction. The store never
+ * requests for the same document share one extraction. Pages and indexes
+ * kept in memory count only while the metadata on disk is the one they
+ * were read with, so a document another window extracted again is read
+ * again. The store never
  * touches the network: web documents are downloaded by the handler first.
  */
 
@@ -192,6 +195,28 @@ function isSidecar(name: string): boolean {
     return name.endsWith('.pages.jsonl') || name.endsWith('.meta.json') || name.endsWith('.idx.json');
 }
 
+/** Whether a `.meta.json` file is one this store wrote: it parses, and holds the version, document and file the store writes. */
+function isStoreMeta(file: string): boolean {
+    try {
+        const meta = JSON.parse(fs.readFileSync(file, 'utf-8')) as Partial<StoreMeta> | null;
+        return meta !== null && (meta.version === 1 || meta.version === 2) && typeof meta.docId === 'string' && typeof meta.file === 'string';
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * The sidecars among `files` that are the store's own: a `.meta.json` this
+ * store wrote, and the `.pages.jsonl` and `.idx.json` of the same base name
+ * beside it. A file of such a name that another tool or the user put there
+ * is not one.
+ */
+function ownSidecars<T extends { path: string; name: string }>(files: readonly T[]): T[] {
+    const baseOf = (file: string): string => file.replace(/\.(pages\.jsonl|meta\.json|idx\.json)$/, '');
+    const bases = new Set(files.filter((f) => f.name.endsWith('.meta.json') && isStoreMeta(f.path)).map((f) => baseOf(f.path)));
+    return files.filter((f) => isSidecar(f.name) && bases.has(baseOf(f.path)));
+}
+
 /** A folder as the file system spells it, links resolved; as given where it cannot be asked. */
 function realDir(dir: string): string {
     try {
@@ -255,10 +280,28 @@ export function inventoryPdf(doc: DocRef): { path: string; size: number } | unde
     }
 }
 
+/** An entry of the memory caches: the value, and the stamp of the metadata it was read or written with. */
+interface Cached<T> {
+    stamp: string;
+    value: T;
+}
+
+/** What tells one extraction from another: the file, its hash, when and by what it was extracted. */
+function stampOf(meta: StoreMeta): string {
+    return JSON.stringify([meta.file, meta.sha256, meta.createdAt, meta.extractor, meta.pageCount]);
+}
+
 export class PageStore {
     private readonly inFlight = new Map<string, Promise<LoadedDoc>>();
-    private readonly pageCache = new Map<string, PageRecord[]>();
-    private readonly indexCache = new Map<string, DocIndex>();
+    /**
+     * Pages and indexes read, keyed by the sidecar they came from and kept
+     * with the stamp of the metadata they belong to (`stampOf`). A document
+     * id names no pack version and no folder, and another window can write
+     * the same sidecar: an entry counts only while the metadata read for the
+     * call, which every call reads anyway, still carries its stamp.
+     */
+    private readonly pageCache = new Map<string, Cached<PageRecord[]>>();
+    private readonly indexCache = new Map<string, Cached<DocIndex>>();
     private readonly maxCached = 6;
 
     /** Folders outside the storage directory that hold sidecars next to the document service's copies. */
@@ -374,7 +417,15 @@ export class PageStore {
             meta: path.join(place.dir, `${place.fileSlug}.meta.json`),
             index: path.join(place.dir, `${place.fileSlug}.idx.json`),
         };
-        return this.adoptLegacy(doc, legacy, placed) ? placed : legacy;
+        if (!this.adoptLegacy(doc, legacy, placed)) {
+            return legacy;
+        }
+        // An index the storage directory took because the place could not be written: while it is current and the
+        // place's is not, it is the one in use. Nothing at the place is removed or replaced for it.
+        if (legacy.meta !== placed.meta && fs.existsSync(legacy.meta) && !this.currentAt(doc, this.metaAt(placed), placed) && this.currentAt(doc, this.metaAt(legacy), legacy)) {
+            return legacy;
+        }
+        return placed;
     }
 
     /**
@@ -437,7 +488,11 @@ export class PageStore {
     }
 
     readMeta(doc: DocRef): StoreMeta | undefined {
-        const p = this.paths(doc);
+        return this.metaAt(this.paths(doc));
+    }
+
+    /** The store's metadata at `p`, when it is there and of a version the store reads. */
+    private metaAt(p: Paths): StoreMeta | undefined {
         try {
             const meta = JSON.parse(fs.readFileSync(p.meta, 'utf-8')) as StoreMeta;
             return meta.version === 1 || meta.version === 2 ? meta : undefined;
@@ -448,8 +503,12 @@ export class PageStore {
 
     /** Whether the cached extraction still matches the file on disk. */
     isCurrent(doc: DocRef, meta: StoreMeta | undefined = this.readMeta(doc)): boolean {
+        return this.currentAt(doc, meta, this.paths(doc));
+    }
+
+    /** Whether `meta`, with the pages and index at `p`, is an extraction of the file `doc` names as it is now. */
+    private currentAt(doc: DocRef, meta: StoreMeta | undefined, p: Paths): boolean {
         if (!meta || !doc.path) { return false; }
-        const p = this.paths(doc);
         if (!fs.existsSync(p.pages) || !fs.existsSync(p.index)) { return false; }
         try {
             const st = fs.statSync(doc.path);
@@ -573,12 +632,10 @@ export class PageStore {
      */
     storeUsage(): StoreUsage {
         const usage: StoreUsage = { extracted: { documents: 0, files: 0, bytes: 0 }, downloads: { documents: 0, files: 0, bytes: 0 } };
-        for (const f of this.allFiles()) {
-            if (isSidecar(f.name)) {
-                usage.extracted.files++;
-                usage.extracted.bytes += f.size;
-                if (f.name.endsWith('.meta.json')) { usage.extracted.documents++; }
-            }
+        for (const f of ownSidecars([...this.allFiles()])) {
+            usage.extracted.files++;
+            usage.extracted.bytes += f.size;
+            if (f.name.endsWith('.meta.json')) { usage.extracted.documents++; }
         }
         for (const sub of DOWNLOAD_DIRS) {
             for (const f of this.walkFiles(path.join(this.storageDir, sub))) {
@@ -591,7 +648,8 @@ export class PageStore {
     }
 
     /**
-     * Remove every extracted text, metadata and index file. Downloads and
+     * Remove every extracted text, metadata and index file the store wrote
+     * (`ownSidecars`); a file of such a name it did not write stays. Downloads and
      * fetch records stay, so a fetched document is still fetched; every
      * document is extracted and indexed again on its next use. Directories
      * left empty are pruned, the store root stays.
@@ -599,9 +657,8 @@ export class PageStore {
     clearExtracted(): ClearResult {
         const result: ClearResult = { documents: 0, files: 0, bytes: 0 };
         const emptied = new Set<string>();
-        // Listed before the first removal: the walk must not run over folders that change under it.
-        for (const f of [...this.allFiles()]) {
-            if (!isSidecar(f.name)) { continue; }
+        // Listed, and told the store's own, before the first removal: the walk must not run over folders that change under it.
+        for (const f of ownSidecars([...this.allFiles()])) {
             try {
                 fs.unlinkSync(f.path);
                 result.files++;
@@ -772,17 +829,31 @@ export class PageStore {
             log.info(`${doc.id}: cached text is from ${meta.extractor}, re-extracting with ${extractor.name}`);
         } else if (meta && this.isCurrent(doc, meta)) {
             log.debug(`${doc.id}: cache hit (${meta.pageCount} pages, extracted ${meta.createdAt})`);
-            const index = this.loadIndex(doc, p);
+            const index = this.loadIndex(doc, p, meta);
             doc.cached = doc.indexed = true;
             doc.pages = meta.pageCount;
             if (meta.unit) { doc.unit = meta.unit; }
-            return { doc, meta, index, pages: () => this.loadPages(doc, p) };
+            return { doc, meta, index, pages: () => this.loadPages(doc, p, meta) };
         }
 
         const st = fs.statSync(doc.path);
         log.info(`${doc.id}: extracting ${path.basename(doc.path)} (${(st.size / 1024 / 1024).toFixed(1)} MB) with ${extractor.name}`);
         const result = await extractor.extract(doc.path, { timeoutMs: opts.timeoutMs, log });
         const pages: PageRecord[] = result.pages.map((text, i) => ({ p: i + 1, heading: detectHeading(text), text }));
+        const now = fs.statSync(doc.path);
+        if (now.size !== st.size || now.mtimeMs !== st.mtimeMs) {
+            // The file changed while it was read (another window may have indexed the new one): this call gets what was
+            // read, but it is neither written nor kept, so it never stands for the new file.
+            log.info(`${doc.id}: ${path.basename(doc.path)} changed during the extraction; its text is not kept`);
+            const index = buildIndex(doc.id, pages);
+            const meta: StoreMeta = {
+                version: 2, docId: doc.id, file: doc.path, size: st.size, mtimeMs: st.mtimeMs, sha256: '', pageCount: pages.length,
+                extractor: result.extractor, extractMs: result.ms, createdAt: new Date().toISOString(), source: doc.source, title: doc.title, unit: 'page',
+            };
+            doc.pages = pages.length;
+            doc.unit = 'page';
+            return { doc, meta, index, pages: () => pages };
+        }
         return this.ensureFromPages(doc, pages, { extractor: result.extractor, extractMs: result.ms, unit: 'page' }, log);
     }
 
@@ -836,8 +907,8 @@ export class PageStore {
         }
         const tokens = Object.keys(index.postings).length;
         log.info(`${doc.id}: ${pages.length} ${newMeta.unit}s, ${tokens} distinct tokens — extract ${info.extractMs} ms, index ${indexMs} ms, write ${Date.now() - t1} ms → ${p.dir}`);
-        this.remember(this.pageCache, doc.id, pages);
-        this.remember(this.indexCache, doc.id, index);
+        this.remember(this.pageCache, p.pages, stampOf(newMeta), pages);
+        this.remember(this.indexCache, p.index, stampOf(newMeta), index);
         doc.cached = doc.indexed = true;
         doc.pages = pages.length;
         doc.unit = newMeta.unit;
@@ -852,40 +923,42 @@ export class PageStore {
         doc.cached = doc.indexed = true;
         doc.pages = meta.pageCount;
         if (meta.unit) { doc.unit = meta.unit; }
-        return { doc, meta, index: this.loadIndex(doc, p), pages: () => this.loadPages(doc, p) };
+        return { doc, meta, index: this.loadIndex(doc, p, meta), pages: () => this.loadPages(doc, p, meta) };
     }
 
-    private loadIndex(doc: DocRef, p: Paths): DocIndex {
-        const hit = this.indexCache.get(doc.id);
-        if (hit) { return hit; }
+    private loadIndex(doc: DocRef, p: Paths, meta: StoreMeta): DocIndex {
+        const stamp = stampOf(meta);
+        const hit = this.indexCache.get(p.index);
+        if (hit?.stamp === stamp) { return hit.value; }
         const t0 = Date.now();
         let index = JSON.parse(fs.readFileSync(p.index, 'utf-8')) as DocIndex;
         if (index.version !== INDEX_VERSION) {
             // An index from before the heading field: rebuild it from the
             // persisted pages — seconds, and no re-extraction.
-            index = buildIndex(doc.id, this.loadPages(doc, p));
+            index = buildIndex(doc.id, this.loadPages(doc, p, meta));
             fs.writeFileSync(p.index, JSON.stringify(index));
             this.log.info(`${doc.id}: index rebuilt as version ${INDEX_VERSION} (heading field) in ${Date.now() - t0} ms`);
         } else {
             this.log.debug(`${doc.id}: loaded index (${Object.keys(index.postings).length} tokens) in ${Date.now() - t0} ms`);
         }
-        this.remember(this.indexCache, doc.id, index);
+        this.remember(this.indexCache, p.index, stamp, index);
         return index;
     }
 
-    private loadPages(doc: DocRef, p: Paths): PageRecord[] {
-        const hit = this.pageCache.get(doc.id);
-        if (hit) { return hit; }
+    private loadPages(doc: DocRef, p: Paths, meta: StoreMeta): PageRecord[] {
+        const stamp = stampOf(meta);
+        const hit = this.pageCache.get(p.pages);
+        if (hit?.stamp === stamp) { return hit.value; }
         const t0 = Date.now();
         const pages = fs.readFileSync(p.pages, 'utf-8').split('\n').filter(l => l.length).map(l => JSON.parse(l) as PageRecord);
         this.log.debug(`${doc.id}: loaded ${pages.length} pages in ${Date.now() - t0} ms`);
-        this.remember(this.pageCache, doc.id, pages);
+        this.remember(this.pageCache, p.pages, stamp, pages);
         return pages;
     }
 
-    private remember<T>(cache: Map<string, T>, key: string, value: T): void {
+    private remember<T>(cache: Map<string, Cached<T>>, key: string, stamp: string, value: T): void {
         cache.delete(key);
-        cache.set(key, value);
+        cache.set(key, { stamp, value });
         while (cache.size > this.maxCached) {
             const oldest = cache.keys().next().value;
             if (oldest === undefined) { break; }

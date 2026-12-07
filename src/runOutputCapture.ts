@@ -104,6 +104,7 @@ export class RunOutputCapture implements RunOutputSource {
     private waiting: WaitingRun[] = [];
     private readonly byKey = new Map<number, Capture>();
     private readonly subscriptions: Array<{ dispose(): unknown }> = [];
+    private disposed = false;
 
     constructor(private readonly tracker: RunSightings, source: ShellExecutionSource, private readonly clock: TrackerClock) {
         const started = source.onDidStartTerminalShellExecution;
@@ -139,6 +140,7 @@ export class RunOutputCapture implements RunOutputSource {
     }
 
     dispose(): void {
+        this.disposed = true;
         for (const subscription of this.subscriptions.splice(0)) {
             try {
                 subscription.dispose();
@@ -202,19 +204,27 @@ export class RunOutputCapture implements RunOutputSource {
     private pair(capture: Capture, key: number): void {
         capture.key = key;
         this.byKey.set(key, capture);
-        logger.debug(`CMSIS Run output: reading the terminal of '${capture.commandLine}'`);
+        // The command line is not logged: a task may have resolved a secret into it.
+        logger.debug(`CMSIS Run output: reading the terminal of CMSIS Run ${key}`);
         for (const oldest of [...this.byKey.keys()].slice(0, Math.max(0, this.byKey.size - KEPT_RUNS))) {
             this.byKey.delete(oldest);
         }
     }
 
-    /** What the terminal receives goes into the capture while it is paired, or may still be; the end of the stream completes it. */
+    /**
+     * What the terminal receives goes into the capture while it is paired, or
+     * may still be; the end of the stream completes it. A command no Run
+     * claimed within the window is let go, as `prune` lets it go (no Run can
+     * claim it after that), and so is every command once the capture is
+     * disposed: leaving the loop ends the stream's iterator.
+     */
     private async drain(capture: Capture, stream: AsyncIterable<string>): Promise<void> {
         try {
             for await (const data of stream) {
-                if (capture.key !== undefined || this.clock.now() - capture.seenAt <= MATCH_WINDOW_MS) {
-                    capture.output.append(data);
+                if (this.disposed || (capture.key === undefined && this.clock.now() - capture.seenAt > MATCH_WINDOW_MS)) {
+                    break;
                 }
+                capture.output.append(data);
             }
         } catch (caught) {
             logger.debug('CMSIS Run output: reading a terminal stopped', caught);

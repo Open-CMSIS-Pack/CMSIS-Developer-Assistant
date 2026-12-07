@@ -148,6 +148,26 @@ suite('CmsisJobTracker', () => {
             assert.deepStrictEqual(tracker.setupExecutions(), []);
         });
 
+        test('a build of the CMSIS view that takes a held job\'s place is not the call\'s own to stop; the build the command returned is', () => {
+            const { tasks, tracker } = world();
+            const setup = tasks.start(tasks.execution(SETUP));
+            const job = tracker.begin('build', 'MPS3');
+            tracker.holdBack(job.id, SETUP.name);
+            // The user clicks Build in the CMSIS view: CMSIS Solution ends its setup, and the held build never goes out.
+            tasks.finish(setup, 0);
+            tracker.release(job.id);
+            const users = tasks.start(tasks.execution(BUILD));
+            assert.strictEqual(executionIn(tracker.job(job.id) as Job, 'main')?.name, BUILD.name, 'the job takes it as its result');
+            assert.deepStrictEqual(tracker.ownBuildExecutions(), [], 'but it is the user\'s, not the call\'s');
+            tasks.finish(users, 0);
+
+            const issued = tracker.begin('build', 'MPS3');
+            const returned = tasks.execution(BUILD);
+            tracker.identify(issued.id, returned);
+            tasks.start(returned);
+            assert.deepStrictEqual(tracker.ownBuildExecutions(), [returned]);
+        });
+
         test('the build the command returns is bound even when its start was not seen', () => {
             const { tasks, tracker } = world();
             const job = tracker.begin('build', undefined);

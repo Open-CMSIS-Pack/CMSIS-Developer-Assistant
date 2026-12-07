@@ -2,7 +2,7 @@
 
 Proposed 2026-11-25, against `release/2.9.4` at `dfe7887` with the Stryker
 set-up of the same day (`stryker.config.mjs`, the script `test:mutation`, two
-test fixes, on a branch of its own). It plans the pipeline the four findings
+test fixes, on a branch of its own). It plans the pipeline the four principles
 below ask for. Decided 2026-11-25: 1A, 2A, 3C, 4A, 5A, 6A, 7A; decision 3
 differs from the recommendation, the mutation run stays local. Implemented:
 decision 7, with the set-up, and pilot 1 of step 3 (see Pilot 1). Sizes as
@@ -10,27 +10,26 @@ in the other proposals: S under a day, M a few days, L a week or more.
 
 ## Problem
 
-Four findings on tests for code that AI agents write, brought by the user on
-2026-11-25 as a summary of recent studies:
+Four principles for tests of code that agents write, taken up on
+2026-11-25:
 
 1. **The oracle problem.** Tests written against the existing implementation
    do not only miss its bugs: they write the wrong behaviour into the suite and
    drop the tests that would show it. Expected values must come from the
    specification or the requirement, tests and implementation from separate
    contexts, and the assertions must be reviewed by a human.
-2. **Mutation score, not coverage.** Suites with full coverage were measured
-   that caught a few per cent of the mutants. For TypeScript the tool is
-   StrykerJS; handing surviving mutants back to the model is the
-   best-evidenced improvement loop.
-3. **Property-based tests beside the examples.** Example tests miss the edge
-   cases; a fifth of generated solutions failed property checks outright.
-   In TypeScript: fast-check.
-4. **The type system as the first test layer.** Most compiler errors in
-   generated TypeScript are type errors, and agents reach for `any` about nine
-   times as often as people do. So `strict`, `no-explicit-any` and the
-   `no-unsafe-*` rules as a gate, and run-time validation at the boundaries.
+2. **Mutation score, not coverage.** Full coverage does not show that a suite
+   catches faults; the mutation score does. For TypeScript the tool is
+   StrykerJS, and the surviving mutants are the input of the improvement
+   loop (step 4).
+3. **Property-based tests beside the examples.** Example tests miss edge
+   cases that a property check finds. In TypeScript: fast-check.
+4. **The type system as the first test layer.** A type error is the cheapest
+   fault to find, and `any` switches the check off. So `strict`,
+   `no-explicit-any` and the `no-unsafe-*` rules as a gate, and run-time
+   validation at the boundaries.
 
-The pipeline the summary derives: `tsc --strict` and lint as a hard gate;
+The pipeline that follows from them: `tsc --strict` and lint as a hard gate;
 tests from the specification, before or independent of the implementation;
 fast-check for invariants, parsers and state machines; Stryker on the changed
 code with a threshold in CI; human review of the assertions, not of the test
@@ -307,5 +306,5 @@ The set-up of 2026-11-25 is the base.
 
 - The suites of the VS Code host stay as they are; `npm test` is unchanged.
 - A coverage threshold at QLTY: the mutation score replaces coverage as the
-  measure, as finding 2 asks.
+  measure, as principle 2 asks.
 - Mutation of `src/extension.ts` and the window routing, which need VS Code.

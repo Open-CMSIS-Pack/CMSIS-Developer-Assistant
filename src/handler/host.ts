@@ -41,7 +41,7 @@ import { fileExists } from '../core/flashController';
 import { findGdbPortHolder, type GdbPortHolder, type PortStart } from '../core/gdbPortGuard';
 import { GdbPortReservations, type GdbPortReservation, type PendingGdbStart } from '../core/gdbPortReservations';
 import { SerialController, serialController } from '../core/serialController';
-import { activeCbuildRunFile, activeSolutionAnswer, activeTargetAnswer } from '../utils/solutionQueries';
+import { activeCbuildRunFile, activeSolutionAnswer, activeTargetAnswer, activeTargetSetName } from '../utils/solutionQueries';
 import type { ActiveTargetAnswer } from '../utils/solutionQueries';
 import { PackInstallHost, VSCODE_PACK_INSTALL_HOST } from './installPack';
 import type { SolutionFileAnswer } from '../core/solutionAnswers';
@@ -104,6 +104,8 @@ export interface HandlerHost {
      * `get_session_status`; undefined without an answer. Absent: the status names no target.
      */
     activeTarget?(): Promise<ActiveTargetAnswer | undefined>;
+    /** The active target set alone (`getActiveTarget`), without the list of declared ones; undefined without an answer. */
+    activeTargetName?(): Promise<string | undefined>;
     /**
      * The csolution this window last published in the registry (`cmsis=` of
      * the window listing), which the window coordinator asks the extension
@@ -219,6 +221,7 @@ export const VSCODE_HOST: HandlerHost = {
     findFiles: (include, exclude, maxResults) => vscode.workspace.findFiles(include, exclude, maxResults),
     activeSolution: () => activeSolutionAnswer(),
     activeTarget: () => activeTargetAnswer(),
+    activeTargetName: () => activeTargetSetName(),
     // The window's DebuggingHandler is given the coordinator's answer.
     knownSolutionFile: () => undefined,
     activeCbuildRunFile: () => activeCbuildRunFile(),

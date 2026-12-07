@@ -538,6 +538,62 @@ export function targetCores(host: PackDocsHost, res: TargetResolution): string[]
     return [...new Set(collectProcessors(loadPdsc(pdscPath, located.id, host.log), res.device?.name).map((p) => p.core))];
 }
 
+/**
+ * The csolution whose project documents count for the resolved target: the
+ * one its cbuild-run file names, when it lies inside a workspace folder of
+ * the window or is the csolution CMSIS Solution has active. A cbuild-run
+ * file can name a csolution of another checkout (an absolute `solution:`);
+ * that one's documents are not the project's. Without an answer from
+ * CMSIS Solution, and on Windows, the cbuild-run's csolution counts as
+ * before. Folders are compared by identity (device and inode), so another
+ * spelling of a path, a link or the case of a name do not count. Never throws.
+ */
+export async function projectSolution(host: Pick<PackDocsHost, 'workspaceFolders' | 'activeSolution' | 'log'>, res: TargetResolution,
+    limitMs = 3_000): Promise<string | undefined> {
+    const solution = targetSolution(res);
+    if (!solution || process.platform === 'win32') { return solution; }
+    const id = (file: string): fs.BigIntStats | undefined => {
+        try {
+            return fs.statSync(file, { bigint: true });
+        } catch {
+            return undefined;
+        }
+    };
+    const same = (a: fs.BigIntStats | undefined, b: fs.BigIntStats | undefined): boolean => !!a && !!b && a.dev === b.dev && a.ino === b.ino;
+    const own = id(solution);
+    if (!own) { return solution; }
+    const folders = (host.workspaceFolders?.() ?? []).map(id).filter((folder): folder is fs.BigIntStats => folder !== undefined);
+    let real: string;
+    try {
+        real = fs.realpathSync.native(solution);
+    } catch {
+        return solution;
+    }
+    // The path as the cbuild-run spells it (a link inside the workspace counts) and as the file system resolves it.
+    for (const start of new Set([path.resolve(solution), real])) {
+        for (let dir = path.dirname(start); ; dir = path.dirname(dir)) {
+            const here = id(dir);
+            // Matched only through the real path (the named file is a link into the workspace): the workspace's spelling, whose
+            // folder holds the project's inventory.
+            if (folders.some((folder) => same(folder, here))) { return start === path.resolve(solution) ? solution : real; }
+            if (path.dirname(dir) === dir) { break; }
+        }
+    }
+    if (!host.activeSolution) { return solution; }
+    let timer: NodeJS.Timeout | undefined;
+    const answer = await Promise.race([
+        host.activeSolution().catch(() => undefined),
+        new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), limitMs); }),
+    ]).finally(() => clearTimeout(timer));
+    if (answer === undefined) { return solution; }
+    if (answer.file !== undefined && same(id(answer.file), own)) {
+        // The file named through a link from another folder: CMSIS Solution's spelling, whose folder holds the project's inventory.
+        return same(id(path.dirname(answer.file)), id(path.dirname(path.resolve(solution)))) ? solution : answer.file;
+    }
+    host.log.debug(`${solution}: neither inside a workspace folder nor CMSIS Solution's active csolution; its project documents are not the target's`);
+    return undefined;
+}
+
 /** The csolution of the resolved target, from its cbuild-run file; undefined without one. */
 export function targetSolution(res: TargetResolution): string | undefined {
     if (!res.cbuildRunFile) { return undefined; }

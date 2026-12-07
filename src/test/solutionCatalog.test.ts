@@ -552,8 +552,8 @@ suite('CMSIS Solution catalog: cmsis_query and create_solution', () => {
             } });
             const refused = await refusalOf(acquireSolutionApi(onlyTwo, WHAT, CLOCK), 'TOOL_DISABLED');
             assert.strictEqual(errorDetail(refused), `${WHAT} not attempted: the CMSIS Solution extension 1.72.0 offers no API version 3 (No API version 3 found).\n`
-                + 'Ask the user to update the CMSIS Solution extension: this needs its API version 3, which comes with a release after 1.72.0 '
-                + '(today only its nightly build).');
+                + 'Ask the user to update the CMSIS Solution extension: this needs its API version 3, which CMSIS Solution 1.74.0 '
+                + 'and later offer.');
             assert.deepStrictEqual(asked, [3], 'version 2 is never asked: a CMSIS Solution that offers only that is too old');
             const answersNothing = installed(undefined, { getApi: () => undefined });
             assert.strictEqual((await refusalOf(acquireSolutionApi(answersNothing, WHAT, CLOCK), 'TOOL_DISABLED')).message,

@@ -19,7 +19,7 @@ because they read different things and fail for different reasons: the image
 has the address, the size in bytes and the object file and needs a build;
 the index has the source line and the references and needs clangd. They hand
 over to each other: with the source tools on, a `lookup_symbol` answer that
-found one symbol ends with the `source_find` call for it (the path from a
+found the symbol by its address or its whole name ends with the `source_find` call for it (the path from a
 fault PC to the source), and `source_find` names `lookup_symbol` for a symbol
 of an assembler file.
 
@@ -46,8 +46,9 @@ Everything that makes clangd answer belongs to someone else, and stays there:
 | The index | clangd builds it in the background and keeps it beside the compile database |
 
 The tools write nothing, install nothing and repair nothing. Where one of the
-rows is missing, the call is refused with what is missing and whose step it
-is (`TOOL_DISABLED`, or `TIMEOUT` for a client that is still starting). Two
+rows above the index is missing, the call is refused with what is missing and whose step it
+is (`TOOL_DISABLED`, or `TIMEOUT` for a client that is still starting); an
+index not written yet or not complete is answered, and the reply says so. Two
 things the tools do themselves, because nobody else does them for a caller
 that is no editor:
 
@@ -56,9 +57,9 @@ that is no editor:
   nothing by name. A client that has no document of the database yet is given
   one translation unit (`prime`).
 - **A unit that changed on disk.** clangd does not read a file again that
-  changed on disk while it is not open. A unit that is newer than its part of
-  the index is opened before the call is answered (`refresh`), which makes
-  clangd read it.
+  changed on disk while it is not open. Up to eight units that are newer than
+  their part of the index are opened before the call is answered, while the
+  call has time (`refresh`), which makes clangd read them.
 
 Opening means `vscode.workspace.openTextDocument`: the language client then
 tells clangd, and no editor appears.
@@ -84,7 +85,7 @@ tells clangd, and no editor appears.
   answers by name for functions, variables, types, fields and enumerators. A
   macro is in it only while an open document includes its header, a local
   variable never, an assembler file not at all. From a place where the name
-  is used, clangd answers for all of them. So a name the index does not have
+  is used in a C or C++ file, clangd answers for macros and locals. So a name the index does not have
   is looked for in the translation units of the compile database, and the
   first use that clangd confirms answers (`searchUseSites`).
 - **A qualified name is held against the scope.** `Task::run` means the
@@ -113,8 +114,11 @@ tells clangd, and no editor appears.
   in it so that it is found again nearby when the file changed, and so that
   the place answers only while the name stands there as a whole name: after
   a rename of `foo` to `foobar` the id of `foo` does not answer for
-  `foobar`. Paths are shown relative to the solution folder and under
-  `${CMSIS_PACK_ROOT}`, as `cbuild-run.yml` writes them.
+  `foobar`. Paths are shown relative to the first workspace folder and under
+  `${CMSIS_PACK_ROOT}`. On Windows a path or an id on a network share is
+  looked at only when a workspace folder of the window, the pack root or a
+  unit of the compile database lies on the same share (`mayProbe`): even
+  the check that the file exists contacts the server.
 - **One file is one document, whatever its path is spelled like.** clangd and
   the roots name a file by its real path. The editor names a document by the
   path it was opened with: through a symbolic link when the workspace folder
@@ -122,19 +126,21 @@ tells clangd, and no editor appears.
   looks for the editor's document of a file under every spelling
   (`openDocumentIndex`) before it opens one: that document has the text the
   user sees, unsaved changes included, and clangd knows it already. For a
-  document asked at under a linked path clangd lists references twice, from
-  the document and from the index of the saved file; the document's own
-  count, and every place is listed once.
+  document asked at under a linked path, or on Windows under the other case
+  of the drive letter, clangd lists references twice, from the document and
+  from the index of the saved file; the document's own count, and every
+  place is listed once. On Windows the files of an answer are therefore
+  compared without regard to case.
 - **`source_find` says what `source_get` returns.** A card lists the relations
   that exist for the symbol's kind, with their counts where a count costs
-  milliseconds. Every list entry is `file:line` with the source line, and an
-  entry that is a symbol is written as an id.
+  milliseconds. A list of places names each file once and under it each line
+  with its source text, and an entry that is a symbol is written as an id.
 - **Routing.** The two ops ride the documentation dispatch. An absolute
   `fileFullPath` sends a call to the window that owns the file; a path
-  relative to a solution names no window and follows the session. An id has
-  such a path, so the router sends a `source_get` with an id to the window
-  that answered the session's last source call: the window that wrote it
-  ([windowRouting.md](windowRouting.md)).
+  relative to the first workspace folder names no window and follows the
+  session. An id has such a path, so the router sends a `source_get` with an id to the window
+  that answered the session's last source call, which wrote it unless a
+  source call went to another window since ([windowRouting.md](windowRouting.md)).
 
 ## Limits
 

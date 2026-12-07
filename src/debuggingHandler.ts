@@ -486,6 +486,9 @@ function unreadScopes(skipped: string[], names: string[] | undefined, missing: s
 
 // ── The handler ────────────────────────────────────────────────────────────
 
+/** What diagnose_fault keeps of a given limit for itself after its last degradable read; a tenth of a short limit. */
+const DIAGNOSE_MARGIN_MS = 500;
+
 export class DebuggingHandler
     implements IDebuggingHandler {
 
@@ -2033,16 +2036,33 @@ export class DebuggingHandler
      */
     handleDiagnoseFault(args?: DiagnoseRequest): Answer {
         return this.fence('diagnose_fault', args?.timeoutMs, 'error', async () => {
+            const host = this.host();
+            const began = host.now();
             await this.requireStoppedTarget('diagnose the fault');
             const timeoutMs = args?.timeoutMs;
             const depth = args?.levels ?? 3;
             const decoded = decodeFault(await this.dbg.readFaultRegisters(timeoutMs));
             const lockup = await this.lockedUp(timeoutMs);
             const skipped: string[] = [];
+            // With timeoutMs, the reads that degrade to a note get what is left of the fence's limit, less a
+            // margin, so that a stalled one (an unwind of a smashed stack) ends before the fence and the
+            // fault registers above are still the answer.
+            const limitMs = fenceLimitMs(timeoutMs);
+            const marginMs = Math.min(DIAGNOSE_MARGIN_MS, Math.floor(limitMs / 10));
+            const later = <T>(read: (ms: number | undefined) => Promise<T>): Promise<T> => {
+                if (timeoutMs === undefined) {
+                    return read(undefined);
+                }
+                const leftMs = Math.max(1, limitMs - marginMs - (host.now() - began));
+                return new Promise<T>((settle, fail) => {
+                    const disarm = host.startTimer(leftMs, () => fail(new Error(`read did not complete within ${leftMs} ms`)));
+                    read(leftMs).then((value) => { disarm(); settle(value); }, (caught: unknown) => { disarm(); fail(caught); });
+                });
+            };
 
             let raw: Record<string, string> = {};
             try {
-                raw = await this.dbg.readCoreRegisters(timeoutMs, TRIAGE_REGISTERS);
+                raw = await later((ms) => this.dbg.readCoreRegisters(ms, TRIAGE_REGISTERS));
             } catch {
                 skipped.push('core registers');
             }
@@ -2063,7 +2083,7 @@ export class DebuggingHandler
             const banked: Record<string, number | undefined> = {};
             if (bankedNames.length > 0) {
                 try {
-                    const values = await this.dbg.readCoreRegisters(timeoutMs, bankedNames);
+                    const values = await later((ms) => this.dbg.readCoreRegisters(ms, bankedNames));
                     for (const name of bankedNames) {
                         banked[name] = registerNumber(values[name]);
                     }
@@ -2082,7 +2102,8 @@ export class DebuggingHandler
                 frameNote = selection.note ?? `${selection.source} unavailable — read_core_registers`;
             } else {
                 try {
-                    frame = parseStackedFrame(await this.dbg.readExceptionFrame(selection.sp, timeoutMs, selection.stateOffset), selection.stateOffset);
+                    const sp = selection.sp;
+                    frame = parseStackedFrame(await later((ms) => this.dbg.readExceptionFrame(sp, ms, selection.stateOffset)), selection.stateOffset);
                     if (!frame) {
                         frameNote = `short read at ${selection.source}`;
                     }
@@ -2096,7 +2117,7 @@ export class DebuggingHandler
 
             let frames: StackFrame[] = [];
             try {
-                frames = await this.dbg.getCallStack(undefined, depth, timeoutMs);
+                frames = await later((ms) => this.dbg.getCallStack(undefined, depth, ms));
             } catch {
                 skipped.push('call stack');
             }

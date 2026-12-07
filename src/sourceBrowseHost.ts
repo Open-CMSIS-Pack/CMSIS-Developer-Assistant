@@ -32,7 +32,7 @@ import type { BuildInfoHost } from './core/buildInfo/host';
 import { resolveBuildContext } from './core/buildInfo/artifacts';
 import { silentLog } from './core/packDocs/host';
 import { CLANGD_EXTENSION_ID, ClangdExtensionHandle } from './core/sourceBrowse/clangdApi';
-import { openDocumentIndex } from './core/sourceBrowse/filePaths';
+import { openDocumentIndex, readTextWithin } from './core/sourceBrowse/filePaths';
 import type { SourceBrowseHost } from './core/sourceBrowse/host';
 import { SourceBrowseHandler } from './sourceBrowseHandler';
 import { logger } from './utils/logger';
@@ -137,13 +137,13 @@ export function makeSourceBrowseHost(packRoot: () => Promise<string | undefined>
             const document = openDocumentOf(file) ?? await vscode.workspace.openTextDocument(vscode.Uri.file(file));
             return { uri: document.uri.toString(), languageId: document.languageId, text: document.getText() };
         },
-        readText: async (file) => {
+        readText: async (file, maxChars) => {
             const open = openDocumentOf(file);
             if (open !== undefined) {
                 return open.getText();
             }
             try {
-                return await fs.promises.readFile(file, 'utf8');
+                return maxChars === undefined ? await fs.promises.readFile(file, 'utf8') : await readTextWithin(file, maxChars);
             } catch {
                 return undefined;
             }

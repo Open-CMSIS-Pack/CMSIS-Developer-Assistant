@@ -31,12 +31,12 @@ as its one-page map.
 
 - **Op table** (`src/core/opTable.ts`): `PACKDOCS_DOC_OPS` (5) and `PACKDOCS_BUILD_OPS` (5) form `PACKDOCS_OPS`; the shared dispatch also includes `KNOWLEDGE_OPS` (3). `isPackDocsOp`, `isKnowledgeOp` and `isPackDocsDocOp` select the handler. The five documentation ops are `SLOW_OPS` (10-minute router floor). Compile-time coverage checks the op lists against the handlers' `handle*` methods.
 - **Every window** builds the documentation, build and knowledge handlers at activation (`extension.ts` → `createPackDocsHandlers`) — they do nothing until called — and hands them to its `ControlServer`, so a forwarded op executes in the window that owns the workspace. The op table selects the serial, documentation, build, knowledge or debugging handler.
-- **Downloads** of `fetch_doc` are jobs of the handler, one per document id (`startDownload()` in `src/packDocsHandler.ts`): up to 10 minutes whatever the call waits, so a client that gives up after 60 s no longer ends them. A call waits until shortly before its deadline, then answers `running` with the bytes received (`renderDownloadRunning()`); a later call joins the same download and indexes the PDF once it is in. A failure is kept until a download succeeds: the next call reports it if no reply has, and from the second failed attempt on the reply sends the user to the workspace docs folder instead. `dispose()` aborts what runs (`ResolveContext.signal`); `downloadPdf()` reports progress through `ResolveContext.onProgress`.
+- **Downloads** of `fetch_doc` are jobs of the handler, one per document id (`startDownload()` in `src/packDocsHandler.ts`): up to 10 minutes whatever the call waits, so a client that gives up after 60 s no longer ends them. A call waits until shortly before its deadline, then answers `running` with the bytes received (`renderDownloadRunning()`); a later call joins the same download and indexes the PDF once it is in. A failure is kept until a download succeeds: the next call reports it if no reply has, and from the second failed attempt on the reply sends the user to *Import a File* in the document service's view instead (to the workspace docs folder for a document the service does not hold). `dispose()` aborts what runs (`ResolveContext.signal`); `downloadPdf()` reports progress through `ResolveContext.onProgress`.
 - **Router**: `RoutingDebuggingHandler.packDocsOp` forwards like `serialOp`; `WindowCoordinator.sessionHandlers()` returns `packDocs: (op, args) => router.packDocsOp(op, args)`. Documentation and build calls resolve through the pinned / cached / sole-window rungs. Knowledge calls can fall back to the router's window, and `knowledge_search` accepts a `window` argument for its project context; see [windowRouting.md](windowRouting.md#choosing-the-target-window).
 - **Gates**: `DebugMCPServerOptions.packDocsEnabled` and `buildInfoEnabled` (default `false` in the options; the settings `packDocs.enabled` and `buildInfo.enabled` are on by default since 2.5.3), fixed per server instance; `registerTools()` registers those two groups only when their gate is on and the session has a dispatch. The MCP `instructions` describe each enabled group and name the setting for a disabled one. Knowledge has no gate: its tools are registered whenever the dispatch exists. The bare single-window `DebugMCPServer` default (tests) has no dispatch and registers none of these three groups.
 - **Hand-over to the source tools**: `lookup_symbol` reads the linked image and knows no source line. When the
-  source tools are on (`BuildInfoHost.sourceBrowsing()`, read once like their gate), an answer that found one symbol
-  ends with the `source_find` call for it; [sourceBrowsing.md](sourceBrowsing.md) says why the two stay separate tools.
+  source tools are on (`BuildInfoHost.sourceBrowsing()`, read once like their gate), an answer that found the symbol by
+  its address or its whole name ends with the `source_find` call for it; [sourceBrowsing.md](sourceBrowsing.md) says why the two stay separate tools.
 
 ## The target and its packs
 
@@ -57,14 +57,14 @@ folders as `packDirs`, and `locatePack` takes them before the pack root,
 where another installed version stands in for a missing one and the note
 says so. The VS Code host asks through `src/utils/solutionQueries.ts`: only
 while the extension is active (asking would activate it), through the
-getter of CMSIS Solution's API version 3 when it offers one, else the hidden
-command, feature-detected, 3 s per answer; `src/core/solutionAnswers.ts`
+getter of CMSIS Solution's API version 3, feature-detected (no answer when
+it offers none), 3 s per answer; `src/core/solutionAnswers.ts`
 interprets the answers (`""` and `"<not found>"` are none) for every caller
 of the extension's getters.
 
 ## CMSIS Solution's document inventory
 
-CMSIS Solution after 1.72.0 keeps a document manager of its own: the CMSIS
+CMSIS Solution 1.74.0 and later keep a document manager of its own: the CMSIS
 view lists the books of the device and board, the Arm catalogue and the
 user's additions, and records them in `~/.cmsis/docs.yml`, with downloads
 and imports under `~/.cmsis/docs/`. Without a bridge the two managers do
@@ -118,8 +118,11 @@ the parsed values of its parent key and `name`, the edited text must parse
 to the old data with that one field changed, the file is compared again
 right before a temporary file is renamed over it. The view redraws on its
 next own write (no watcher yet, gap G1a). With the emulator the document
-service writes the same line into `error` itself (below), whatever the
-setting says, so the setting adds nothing there.
+service writes the same line into `error` itself (below) when the setting
+is on as a request is made, or made again, and takes it off when that
+request ends or is made again with the setting off; the request itself is
+always recorded in `docs.xtra.yml`
+for **Target Documents**.
 
 ### The document service (`src/docService/`)
 
@@ -160,13 +163,16 @@ part of it: they stay in this extension.
 - **Storage: `~/.cmsis/`, shared with CMSIS Solution.** The emulator keeps
   no store of its own: its root is the folder of CMSIS Solution's document
   manager, so the user, the CMSIS view and the agent have one inventory and
-  one folder of copies, with or without CMSIS Solution installed. What that
+  one folder of copies, with or without a document service of CMSIS Solution. What that
   folder has a place for goes there, in CMSIS Solution's form; the rest goes
   beside it:
   - `docs.yml`, in CMSIS Solution's layout. The emulator writes only the
     fields CMSIS Solution knows (`name`, `title`, `category`, `path`,
-    `mode: user`, and `error` as one line while the agent's request is
-    open, which the CMSIS view shows as its badge) and keeps everything
+    `mode: user`, and, with `packDocs.inventoryRequests` on, `error` as
+    one line while the agent's request is open, which the CMSIS view
+    shows as its badge; the setting of the window that makes the request
+    decides, so windows with different settings leave each other's lines
+    alone; the request itself is always kept in `docs.xtra.yml`) and keeps everything
     else as read (every scalar as text). A document it adds is a user
     document, because CMSIS Solution drops every other entry of a device or
     board when it renews them for a new pack version; a pack's book it
@@ -203,7 +209,9 @@ part of it: they stay in this extension.
     deletes it, wherever it lies: the service's own copy picked again, or a
     file below the copy's folder, reached through a link or in another
     spelling of the path, keeps the folder as it is (`copyInto` compares the
-    places as the file system spells them).
+    places as the file system spells them). Any other import empties the
+    copy's folder first: the old copy, its index and whatever else lies
+    there go.
   Downloads go through `documentEngine.ts`: this extension's resolvers and
   guarded downloader, failures classified (G8). A download runs outside the
   lock, so a long one blocks no other window, and into a partial file of
@@ -214,8 +222,12 @@ part of it: they stay in this extension.
   and `cores`, `packs`, `vendors`, `all`): paths relative to the csolution
   folder, or URLs, with title and category. Only what can be shared goes
   there; copies, errors and requests of project entries stay in the user's
-  folder (`docs.xtra.yml`, `docs/projects/`). A path that leaves the project
-  is not read; a file of another layout is never written. The file is
+  folder (`docs.xtra.yml`, `docs/projects/`). A path whose spelling leaves
+  the project (absolute, or with `..`) is not read; a link inside the
+  project is followed. A file whose top level is of another layout (`docs`
+  not a map) is never written; a list of the layout that holds something
+  else, such as a map, is replaced by a list when a document is added
+  under it. The file is
   changed in place, read with every scalar as text like the user's: what
   the service does not know stays (`commons`, an item's `pack`, lists and
   keys of others), an item that carries more than its key stays when its
@@ -223,7 +235,12 @@ part of it: they stay in this extension.
   user by default; the project scope is an explicit choice, and so is its
   removal: `removeDocument` with the csolution takes the project's entry
   and this machine's copy and state of it, never an entry the user has
-  under the same name.
+  under the same name. The csolution is the one the target's cbuild-run
+  names, when it lies inside a workspace folder or CMSIS Solution has it
+  active (`projectSolution` in `targetDocs.ts`); one of another checkout
+  has no project documents for the target. Where that cannot be told, the
+  cbuild-run's csolution counts as before: on Windows, when the csolution
+  file is not there, and when CMSIS Solution gives no answer in time.
 - **Parents** match as CMSIS Solution keys them: a device or board without
   a vendor on one side matches by name, a board without a revision likewise
   (`sameParent`). `addDocument` is an upsert.
@@ -246,10 +263,11 @@ part of it: they stay in this extension.
   a reference never hides a copy. Two local documents of one parent with
   the same file name are both listed, the second under the id with a hash
   of its own name. `fetch_doc` downloads through the
-  service (`fetchVia`) inside the same job, so progress, the wait, the
-  failure count and the reply stay as they were; a failure becomes the
-  service's request. CMSIS Solution's inventory (`~/.cmsis/docs.yml`), the
-  packs and the workspace folders stay read-only sources.
+  service (`fetchVia`) inside the same job, so progress, the wait and the
+  failure count stay as they were; a failure becomes the service's request,
+  and the reply names the view's actions. The packs and the workspace
+  folders stay read-only sources; CMSIS Solution's inventory
+  (`~/.cmsis/docs.yml`) is read here, and what writes it is said above.
 - **The view.** `src/targetDocsView.ts`, *Target Documents* in the Explorer:
   the target's documents by group with their states, a warning and a badge
   for what the agent asked for (G10), and Download, Import a File, Open the
@@ -305,7 +323,10 @@ or a project.
   its place. The one that comes second while the first is still on disk
   gets `<name>-<hash of its path>`, and a cached index counts only for the
   file its metadata names (`isCurrent`), never for another of the same size
-  and time. A book of a family is indexed once per device that is used,
+  and time. The pages and indexes the store keeps in memory are keyed by
+  the sidecar they came from and count only while its metadata on disk is
+  the one they were read with, as another window may have written the
+  folder since. A book of a family is indexed once per device that is used,
   since the folder is the device's.
 - **What the store does in that folder** is narrow, because the folder is
   CMSIS Solution's and the user's: it creates folders, writes and removes

@@ -103,14 +103,25 @@ export async function definitionExtent(lookup: Lookup, place: FilePlace): Promis
 }
 
 /**
+ * A file as a key: on Windows without regard to case. There the editor names
+ * a document with the drive letter in lower case and clangd's index names
+ * the same file with it in upper case, and both spellings come back in one
+ * answer.
+ */
+function fileKey(file: string, platform: NodeJS.Platform): string {
+    return platform === 'win32' ? file.toLowerCase() : file;
+}
+
+/**
  * Places, each once, in their order. clangd answers a place twice for a
  * document that is open under another spelling of its path (through a
- * symbolic link): from the document, and from the index under the real path.
+ * symbolic link, or on Windows with the drive letter in the other case):
+ * from the document, and from the index under the real path.
  */
-export function distinctPlaces(places: readonly FilePlace[]): FilePlace[] {
+export function distinctPlaces(places: readonly FilePlace[], platform: NodeJS.Platform = process.platform): FilePlace[] {
     const seen = new Set<string>();
     return places.filter((place) => {
-        const key = `${place.file}:${place.position.line}:${place.position.character}`;
+        const key = `${fileKey(place.file, platform)}:${place.position.line}:${place.position.character}`;
         return seen.has(key) ? false : Boolean(seen.add(key));
     });
 }
@@ -123,16 +134,20 @@ export function distinctPlaces(places: readonly FilePlace[]): FilePlace[] {
  * has open under another spelling of its path (through a symbolic link) is
  * therefore answered twice: under its own path from its text, and under the
  * real path from the index, which holds the saved file. Where both are
- * there, the document's own places count, as clangd means it.
+ * there, the document's own places count, as clangd means it. On Windows
+ * the index's spelling differs from the editor's in the case of the drive
+ * letter alone, so files are compared there without regard to case.
  */
-export async function referencesOf(lookup: Lookup, at: FilePlace): Promise<References> {
+export async function referencesOf(lookup: Lookup, at: FilePlace, platform: NodeJS.Platform = process.platform): Promise<References> {
     const answer = (await lookup.at<Location[] | null>('textDocument/references', at, { context: { includeDeclaration: true } })) ?? [];
     const asked = fileOfUri((await lookup.document(at.file)).uri);
-    const file = lookup.canonical(at.file);
+    const file = fileKey(lookup.canonical(at.file), platform);
     const own = answer.some((location) => fileOfUri(location.uri) === asked);
-    const kept = own ? answer.filter((location) => fileOfUri(location.uri) === asked || lookup.place(location).file !== file) : answer;
-    const places = distinctPlaces(kept.map((location) => lookup.place(location)));
-    return { places, files: new Set(places.map((place) => place.file)).size };
+    const kept = own
+        ? answer.filter((location) => fileOfUri(location.uri) === asked || fileKey(lookup.place(location).file, platform) !== file)
+        : answer;
+    const places = distinctPlaces(kept.map((location) => lookup.place(location)), platform);
+    return { places, files: new Set(places.map((place) => fileKey(place.file, platform))).size };
 }
 
 /** State of one walk. */

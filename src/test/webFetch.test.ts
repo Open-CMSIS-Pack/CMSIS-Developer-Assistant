@@ -187,6 +187,37 @@ suite('webFetch resolvers', () => {
         assert.ok('error' in missing && /HTTP 404/.test(missing.error));
     });
 
+    test('direct: a server that ignores Range is not read past the first bytes, and its size is checked', async () => {
+        // HEAD refused; the GET sends the whole 2 MB body with status 200.
+        let pulled = 0;
+        const whole = (lengthHeader: boolean): Route => (init) => {
+            if (init?.method === 'HEAD') { return new Response(null, { status: 405 }); }
+            const stream = new ReadableStream<Uint8Array>({
+                pull(controller) {
+                    if (pulled >= 2 << 20) { controller.close(); return; }
+                    const chunk = Buffer.alloc(64 * 1024, 0x41);
+                    if (pulled === 0) { PDF_BYTES.copy(chunk, 0, 0, 5); }
+                    pulled += chunk.length;
+                    controller.enqueue(new Uint8Array(chunk));
+                },
+            });
+            return new Response(stream, { status: 200, headers: { 'content-type': 'application/pdf', ...(lengthHeader ? { 'content-length': String(2 << 20) } : {}) } });
+        };
+        const { fn } = fakeFetch({ 'https://x/sized.pdf': whole(true), 'https://x/unsized.pdf': whole(false) });
+        const sized = await directPdfResolver.resolve(webDoc('https://x/sized.pdf'), ctx(fn, { maxBytes: 1024 }));
+        assert.ok('error' in sized && /above the maxPdfMb limit/.test(sized.error), 'a full answer above the limit is refused by its length');
+        pulled = 0;
+        const unsized = await directPdfResolver.resolve(webDoc('https://x/unsized.pdf'), ctx(fn, { maxBytes: 1024 }));
+        assert.ok(!('error' in unsized) && unsized.kind === 'pdf', 'the first bytes decide; the download checks the size');
+        assert.ok(pulled <= 256 * 1024, `only the first chunks were read (${pulled} bytes)`);
+        const ranged: Route = (init) => init?.method === 'HEAD'
+            ? new Response(null, { status: 405 })
+            : new Response(new Uint8Array(PDF_BYTES.subarray(0, 1024)), { status: 206, headers: { 'content-type': 'application/pdf', 'content-range': `bytes 0-1023/${5 << 20}` } });
+        const { fn: fn2 } = fakeFetch({ 'https://x/ranged.pdf': ranged });
+        const big = await directPdfResolver.resolve(webDoc('https://x/ranged.pdf'), ctx(fn2));
+        assert.ok('error' in big && /5 MB, above the maxPdfMb limit/.test(big.error), 'the total of a Content-Range counts');
+    });
+
     test('direct: a book named ….pdf.pdf that answers 404 is tried once with one .pdf', async () => {
         // Keil::STM32F4xx_DFP 3.1.1 names its datasheet https://www.st.com/resource/en/datasheet/stm32f427vg.pdf.pdf.
         assert.strictEqual(singlePdfExtension('https://x/datasheet/stm32f427vg.pdf.pdf'), 'https://x/datasheet/stm32f427vg.pdf');

@@ -512,7 +512,8 @@ export class KnowledgeIndex implements KnowledgeReader {
         const where = `(e.src = ?1 OR e.dst = ?1)${relation === undefined ? '' : ' AND e.rel = ?2'}`;
         const args = relation === undefined ? [id] : [id, relation];
         const total = Number(this.db.prepare(`SELECT count(*) AS n FROM edges e WHERE ${where}`).get(...args)?.n ?? 0);
-        const quoted = (key: string): string => `CASE WHEN ${READ_RANK_SQL} > 0 AND json_valid(e.qual) THEN json_extract(e.qual, '$.${key}') END`;
+        const quoted = (key: string): string =>
+            `CASE WHEN ${READ_RANK_SQL} > 0 AND json_valid(e.qual) THEN CASE WHEN json_type(e.qual, '$.${key}') = 'text' THEN json_extract(e.qual, '$.${key}') END END`;
         const rows = this.db.prepare(
             `SELECT e.rel AS rel, e.src AS src, e.dst AS dst, n.kind AS kind, n.type AS type, n.title AS title, n.summary AS summary
                  ${quotes ? `, ${quoted('quote')} AS quote, ${quoted('other')} AS other` : ''}

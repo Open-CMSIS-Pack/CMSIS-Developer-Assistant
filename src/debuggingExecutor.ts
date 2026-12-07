@@ -28,8 +28,12 @@
  *   keeps the error code the cause carries or implies (#11).
  * - Deadlines come from `Budgets` (src/executor/common.ts): one per DAP request
  *   and, for reads that take several requests, a fence around the whole read.
- * - Thread and frame ids are those of VS Code's focused stack item (KB7). A
- *   frame lookup is a state snapshot, `stackTrace` request included (KB8).
+ * - The thread id of run control and the call stack is that of VS Code's
+ *   focused stack item when it belongs to the session a request goes to, 1
+ *   when nothing is focused, and the session's last reported thread when the
+ *   focus sits on another session (`focusedThreadId()`). The frame id is the
+ *   focused frame's, unchecked (KB7). A frame lookup is a state snapshot,
+ *   `stackTrace` request included (KB8).
  * - On the CMSIS Debugger (`gdbtarget`) nothing goes through VS Code's
  *   workbench commands: a request GDB refuses comes back to the caller
  *   instead of repeating itself as a toast (#13), and raw GDB commands use
@@ -383,7 +387,7 @@ export class DebuggingExecutor implements IDebuggingExecutor {
         const session = sessionOrThrow();
         const { request, workbenchCommand } = MOTIONS[motion];
         try {
-            await customRequestWithTimeout(session, request, { threadId: focusedThreadId() }, this.budgets.request(overrideMs));
+            await customRequestWithTimeout(session, request, { threadId: focusedThreadId(session) }, this.budgets.request(overrideMs));
         } catch (err) {
             await this.rejectOrFallBack(session, request, workbenchCommand, err);
         }
@@ -567,7 +571,7 @@ export class DebuggingExecutor implements IDebuggingExecutor {
     async getCallStack(threadId?: number, levels: number = CALL_STACK_LEVELS, overrideMs?: number): Promise<StackFrame[]> {
         const session = sessionOrThrow();
         const reply = await customRequestWithTimeout<StackTraceBody | undefined>(session, 'stackTrace',
-            { threadId: threadId ?? focusedThreadId(), startFrame: 0, levels }, this.budgets.request(overrideMs));
+            { threadId: threadId ?? focusedThreadId(session), startFrame: 0, levels }, this.budgets.request(overrideMs));
         return (reply?.stackFrames ?? []).map((frame) => toStackFrame(frame, true));
     }
 

@@ -27,7 +27,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { PackDocsHost, PackDocsLog, defaultSettings } from '../core/packDocs/host';
 import { PdfExtractor, PdftotextExtractor } from '../core/packDocs/pdfExtract';
-import { collectTargetDocs, resolveSvd, resolveTarget } from '../core/packDocs/targetDocs';
+import type { DocRef } from '../core/packDocs/pdscBooks';
+import { collectTargetDocs, projectSolution, resolveSvd, resolveTarget } from '../core/packDocs/targetDocs';
 import { textOf } from '../core/toolResult';
 import { PackDocsHandler } from '../packDocsHandler';
 import { SAMPLE_CBUILD_RUN } from './cbuildRun.test';
@@ -440,6 +441,123 @@ suite('PackDocsHandler (end to end, through the document service)', () => {
         assert.doesNotMatch(second, /Alternative:/);
     });
 
+    test('fetch_doc {url} after a target switch files the new document under the current target, not the listed one', async () => {
+        const url = 'https://vendor.example/new-app-note.pdf';
+        const { fn } = fakeFetch({ [url]: pdf(fs.readFileSync(path.join(FIXTURES, 'test-rm.pdf')), 'new-app-note.pdf') });
+        const runA = path.join(world.workspace, 'out', 'Blinky', 'STM32F756ZGTx', 'Debug', 'Blinky+STM32F756ZGTx.cbuild-run.yml');
+        const dirB = path.join(world.root, 'ws-switch', 'out', 'Blinky', 'STM32F756NGHx', 'Debug');
+        fs.mkdirSync(dirB, { recursive: true });
+        const runB = path.join(dirB, 'Blinky+STM32F756NGHx.cbuild-run.yml');
+        fs.writeFileSync(runB, SAMPLE_CBUILD_RUN.replace(/STM32F756ZGTx/g, 'STM32F756NGHx'));
+        let current = runA;
+        const chosen = serviceWith(world, fn).documentService!()!;
+        const added: string[] = [];
+        const addDocument = chosen.service.addDocument.bind(chosen.service);
+        chosen.service.addDocument = (parent, name, options) => {
+            added.push(`${parentKey(parent)} ${name}`);
+            return addDocument(parent, name, options);
+        };
+        const h = new PackDocsHandler({ ...world.host, storageDir: path.join(world.root, 'store-switch'), fetchFn: fn, findCbuildRunFiles: async () => [current],
+            documentService: () => chosen }, { timeoutMs: 5_000, workspaceRoot: () => world.workspace, extractor: new FakeExtractor(['1 x']) });
+        await h.handleListTargetDocs({});
+        assert.match(h.targetKeys().device ?? '', /STM32F756ZGTx$/);
+        current = runB;
+        const reply = textOf(await h.handleFetchDoc({ url }));
+        assert.match(reply, /^Fetched web\/vendor-example\//, reply);
+        assert.deepStrictEqual(added.filter((line) => line.endsWith(url)).map((line) => line.split(' ')[0]),
+            [parentKey({ device: 'STMicroelectronics::STM32F756NGHx' })]);
+    });
+
+    test('fetch_doc of a board\'s web book without an inventory entry files it under the board, not the device', async () => {
+        const url = 'https://www.st.com/resource/en/data_brief/nucleo-f756zg.pdf';
+        const { fn } = fakeFetch({ [url]: pdf(fs.readFileSync(path.join(FIXTURES, 'test-rm.pdf')), 'nucleo-f756zg.pdf') });
+        const chosen = serviceWith(world, fn).documentService!()!;
+        const added: string[] = [];
+        const addDocument = chosen.service.addDocument.bind(chosen.service);
+        chosen.service.addDocument = (parent, name, options) => {
+            added.push(`${parentKey(parent)} ${name}`);
+            return addDocument(parent, name, options);
+        };
+        const h = new PackDocsHandler({ ...world.host, storageDir: path.join(world.root, 'store-board'), fetchFn: fn, documentService: () => chosen },
+            { timeoutMs: 5_000, workspaceRoot: () => world.workspace, extractor: new FakeExtractor(['1 x']) });
+        const book = (await h.inspectTarget({})).docs.find((doc) => doc.url === url);
+        assert.strictEqual(book?.scope, 'board');
+        const reply = textOf(await h.handleFetchDoc({ doc: book.id }));
+        assert.match(reply, /^Fetched /, reply);
+        assert.deepStrictEqual(added.filter((line) => line.endsWith(url)).map((line) => line.split(' ')[0]),
+            [parentKey({ board: h.targetKeys().board! })]);
+    });
+
+    test('fetch_doc: a failure of another bundle\'s document service is read by its shape: a cancel is no request', async () => {
+        const url = 'https://cancel.example/manual.pdf';
+        const { fn } = fakeFetch({});
+        const chosen = serviceWith(world, fn).documentService!()!;
+        const requests: string[] = [];
+        chosen.service.downloadDocument = async () => { throw Object.assign(new Error('cancelled'), { error: { kind: 'cancelled', detail: 'stopped by the user' } }); };
+        chosen.service.requestDocument = async (_parent, name) => { requests.push(name); };
+        const h = new PackDocsHandler({ ...world.host, storageDir: path.join(world.root, 'store-cancel'), fetchFn: fn, documentService: () => chosen },
+            { timeoutMs: 5_000, workspaceRoot: () => world.workspace, extractor: new FakeExtractor(['x']) });
+        const reply = textOf(await h.handleFetchDoc({ url }));
+        assert.match(reply, /^Could not fetch web\/cancel-example\//, reply);
+        assert.deepStrictEqual(requests, [], 'a cancel is not the user\'s to resolve');
+    });
+
+    test('fetch_doc: after the user imported the document elsewhere, the retry uses that copy instead of downloading again', async () => {
+        const url = 'https://wall.example/datasheet.pdf';
+        const { fn } = fakeFetch({ [url]: () => new Response('<html>Sign in</html>', { status: 403, headers: { 'content-type': 'text/html' } }) });
+        const chosen = serviceWith(world, fn).documentService!()!;
+        let downloads = 0;
+        const downloadDocument = chosen.service.downloadDocument.bind(chosen.service);
+        chosen.service.downloadDocument = (...args) => {
+            downloads++;
+            return downloadDocument(...args);
+        };
+        const h = new PackDocsHandler({ ...world.host, storageDir: path.join(world.root, 'store-wall'), fetchFn: fn, documentService: () => chosen },
+            { timeoutMs: 5_000, workspaceRoot: () => world.workspace, extractor: new FakeExtractor(['1 Data\nVDD']) });
+        const first = textOf(await h.handleFetchDoc({ url }));
+        assert.match(first, /^Could not fetch web\/wall-example\//, first);
+        assert.strictEqual(downloads, 1);
+        // The user imports the PDF in another window or in CMSIS Solution's view; this window lists nothing in between.
+        const downloaded = path.join(world.root, 'Downloads-datasheet.pdf');
+        fs.copyFileSync(path.join(FIXTURES, 'test-rm.pdf'), downloaded);
+        await chosen.service.importDocument({ device: h.targetKeys().device! }, url, downloaded);
+        const retry = textOf(await h.handleFetchDoc({ url }));
+        assert.strictEqual(downloads, 1, 'no second download');
+        assert.match(retry, /^Already fetched web\/wall-example\//, retry);
+    });
+
+    test('fetch_doc: two calls for one new URL that both wait for the service\'s answer share one download', async () => {
+        const url = 'https://late.example/manual.pdf';
+        const { fn } = fakeFetch({ [url]: pdf(fs.readFileSync(path.join(FIXTURES, 'test-rm.pdf')), 'manual.pdf') });
+        const chosen = serviceWith(world, fn).documentService!()!;
+        let downloads = 0;
+        const downloadDocument = chosen.service.downloadDocument.bind(chosen.service);
+        chosen.service.downloadDocument = (...args) => {
+            downloads++;
+            return downloadDocument(...args);
+        };
+        // The service answers the lookup for a copy late: both calls wait there before either starts a download.
+        const answers: Array<() => void> = [];
+        const getDocuments = chosen.service.getDocuments.bind(chosen.service);
+        chosen.service.getDocuments = (...args) => new Promise((resolve, reject) => {
+            answers.push(() => { getDocuments(...args).then(resolve, reject); });
+        });
+        const h = new PackDocsHandler({ ...world.host, storageDir: path.join(world.root, 'store-late'), fetchFn: fn, documentService: () => chosen },
+            { timeoutMs: 5_000, workspaceRoot: () => world.workspace, extractor: new FakeExtractor(['1 Manual\nVDD']) });
+        const calls = [h.handleFetchDoc({ url }), h.handleFetchDoc({ url })];
+        for (let round = 0; round < 100 && answers.length < 2; round++) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        assert.strictEqual(answers.length, 2, 'both calls ask the service');
+        answers.splice(0).forEach((answer) => answer());
+        chosen.service.getDocuments = getDocuments;
+        const replies = (await Promise.all(calls)).map(textOf);
+        assert.strictEqual(downloads, 1, 'one download for both calls');
+        for (const reply of replies) {
+            assert.match(reply, /^Fetched web\/late-example\//, reply);
+        }
+    });
+
     test('fetch_doc: dispose stops a running download and leaves no part file', async () => {
         const bytes = fs.readFileSync(path.join(FIXTURES, 'test-rm.pdf'));
         const url = 'https://stalled.example/manual.pdf';
@@ -497,6 +615,19 @@ suite('PackDocsHandler (end to end, through the document service)', () => {
         assert.ok(!fs.existsSync(path.join(world.root, 'store-tiny')) || !fs.readdirSync(path.join(world.root, 'store-tiny'), { recursive: true }).some(f => String(f).endsWith('.pages.jsonl')), 'nothing was extracted');
         const doc = { id: 'x', title: 'x', scope: 'unlisted', source: 'pack', path: path.join(world.packRoot, 'Keil', 'STM32F7xx_DFP', '3.0.0', 'Documentation', 'test-rm.pdf'), sizeBytes: 5_000_000, cached: false, indexed: false } as const;
         await assert.rejects(() => tiny.indexDocument({ ...doc }), /exceeds maxPdfMb 0\.0001/);
+    });
+
+    test('a PDF the user imports is held to maxPdfMb by its own size, not by the entry it is filed under', async () => {
+        const tiny = new PackDocsHandler({
+            ...world.host,
+            storageDir: path.join(world.root, 'store-import'),
+            settings: () => ({ ...world.host.settings(), maxPdfMb: 0.0001 }),
+        }, { timeoutMs: 30_000, workspaceRoot: () => world.workspace });
+        // The import hands in the old entry, which knows no size, with the imported file's path.
+        const imported = path.join(world.packRoot, 'Keil', 'STM32F7xx_DFP', '3.0.0', 'Documentation', 'test-rm.pdf');
+        const entry = { id: 'web-manual', title: 'Web manual', scope: 'unlisted', source: 'pack', path: imported, cached: true, indexed: false } as const;
+        await assert.rejects(() => tiny.indexDocument({ ...entry }), /^Error: \d+ MB exceeds maxPdfMb 0\.0001 \(cmsis-developer-assistant\.packDocs\.maxPdfMb\)$/);
+        assert.ok(!fs.existsSync(path.join(world.root, 'store-import')) || !fs.readdirSync(path.join(world.root, 'store-import'), { recursive: true }).some(f => String(f).endsWith('.pages.jsonl')), 'nothing was extracted');
     });
 });
 
@@ -673,6 +804,75 @@ suite('PackDocsHandler for the panel, the Target Documents view and the commands
         indexing.dispose();
     });
 
+    test('a csolution of another checkout that the cbuild-run names is the project\'s only when CMSIS Solution has it active', async function () {
+        if (process.platform === 'win32') { this.skip(); }
+        // The workspace's own csolution, and one in another checkout that the cbuild-run names by an absolute path.
+        const inside = path.join(world.workspace, 'Blinky.csolution.yml');
+        const otherDir = path.join(world.root, 'other-checkout');
+        const outside = path.join(otherDir, 'Blinky.csolution.yml');
+        fs.mkdirSync(otherDir, { recursive: true });
+        fs.writeFileSync(inside, 'solution:\n');
+        fs.writeFileSync(outside, 'solution:\n');
+        const linked = path.join(world.root, 'linked-checkout');
+        fs.symlinkSync(otherDir, linked);
+        const runs: string[] = [];
+        const runOf = (solution: string): string => {
+            const file = path.join(world.workspace, 'out', `run-${Math.random().toString(16).slice(2, 8)}.cbuild-run.yml`);
+            fs.writeFileSync(file, SAMPLE_CBUILD_RUN.replace(/^  solution: .*$/m, `  solution: ${solution}`));
+            runs.push(file);
+            return file;
+        };
+        let asked = 0;
+        const hostWith = (answer: () => Promise<{ active: boolean; file?: string } | undefined>) => ({
+            ...world.host, activeSolution: () => { asked++; return answer(); },
+        });
+        const res = (solution: string) => ({ cbuildRunFile: runOf(solution) }) as unknown as Parameters<typeof projectSolution>[1];
+        const never = () => new Promise<undefined>(() => undefined);
+
+        // Inside a workspace folder: counts, and CMSIS Solution is not asked.
+        assert.strictEqual(await projectSolution(hostWith(never), res('../Blinky.csolution.yml')), inside);
+        // A link inside the workspace to another folder counts as inside, as the cbuild-run spells it.
+        fs.symlinkSync(otherDir, path.join(world.workspace, 'checkout-link'));
+        assert.strictEqual(await projectSolution(hostWith(never), res(path.join(world.workspace, 'checkout-link', 'Blinky.csolution.yml'))),
+            path.join(world.workspace, 'checkout-link', 'Blinky.csolution.yml'));
+        assert.strictEqual(asked, 0, 'no question on the common path');
+        // Outside: CMSIS Solution decides; its active csolution counts, also spelt through a link.
+        assert.strictEqual(await projectSolution(hostWith(async () => ({ active: true, file: path.join(linked, 'Blinky.csolution.yml') })), res(outside)), outside);
+        assert.strictEqual(await projectSolution(hostWith(async () => ({ active: true, file: inside })), res(outside)), undefined, 'another csolution is active');
+        assert.strictEqual(await projectSolution(hostWith(async () => ({ active: false })), res(outside)), undefined, 'none is active');
+        // No answer: as before.
+        assert.strictEqual(await projectSolution(hostWith(async () => undefined), res(outside)), outside);
+        assert.strictEqual(await projectSolution(hostWith(async () => { throw new Error('no API'); }), res(outside)), outside);
+        assert.strictEqual(await projectSolution(hostWith(never), res(outside), 50), outside, 'an answer that does not come in time');
+        assert.strictEqual(await projectSolution({ ...world.host }, res(outside)), outside, 'a host that cannot ask');
+        // A csolution that does not exist, or a cbuild-run without one: as before.
+        assert.strictEqual(await projectSolution(hostWith(async () => ({ active: false })), res(path.join(otherDir, 'Gone.csolution.yml'))), path.join(otherDir, 'Gone.csolution.yml'));
+
+        // Through the handler: the view's context has no csolution for the other checkout, and the API's active one keeps it.
+        const run = runOf(outside);
+        const viewOf = async (answer: () => Promise<{ active: boolean; file?: string } | undefined>) =>
+            (await new PackDocsHandler({ ...hostWith(answer), findCbuildRunFiles: async () => [run] }, options(world)).serviceContext())?.solution;
+        assert.strictEqual(await viewOf(async () => ({ active: true, file: inside })), undefined);
+        assert.strictEqual(await viewOf(async () => ({ active: true, file: outside })), outside);
+        assert.strictEqual(await viewOf(async () => undefined), outside);
+
+        // One question per call, within the call's limit: a list_target_docs of 1 s answers although CMSIS Solution does not.
+        asked = 0;
+        const slow = new PackDocsHandler({ ...hostWith(never), findCbuildRunFiles: async () => [run] }, options(world));
+        const t0 = Date.now();
+        assert.match(textOf(await slow.handleListTargetDocs({ timeoutMs: 1_000 })), /Target:/);
+        assert.ok(Date.now() - t0 < 1_000, `${Date.now() - t0} ms`);
+        assert.strictEqual(asked, 1);
+        asked = 0;
+        await new PackDocsHandler({ ...hostWith(async () => ({ active: true, file: inside })), findCbuildRunFiles: async () => [run] }, options(world)).serviceContext();
+        assert.strictEqual(asked, 1, 'the view\'s context asks once');
+        // A csolution file outside that is a link to the workspace's: the workspace's spelling, whose folder holds the inventory.
+        const linkedFile = path.join(otherDir, 'App.csolution.yml');
+        fs.symlinkSync(inside, linkedFile);
+        assert.strictEqual(await projectSolution(hostWith(async () => ({ active: false })), res(linkedFile)), fs.realpathSync.native(inside));
+        for (const made of [...runs, linkedFile, linked, path.join(world.workspace, 'checkout-link'), otherDir, inside]) { fs.rmSync(made, { recursive: true, force: true }); }
+    });
+
     test('the view gets the document service with the target\'s parents, most specific first, and where the documents are kept', async () => {
         const chosen = world.host.documentService?.();
         assert.ok(chosen, 'the world runs the document service');
@@ -698,6 +898,17 @@ suite('PackDocsHandler for the panel, the Target Documents view and the commands
         assert.deepStrictEqual(new PackDocsHandler(foreign, options(world)).documentStore(), { view: 'the CMSIS view' });
     });
 
+    test('a project row whose solution is not known now is no entry: an import never reaches the user\'s document of that name', async () => {
+        // A fresh handler has resolved no target, so it knows no solution: as after a rebuild that replaced the run file.
+        const fresh = new PackDocsHandler(world.host, options(world));
+        const parent = { device: 'STMicroelectronics::STM32F756ZGTx' };
+        const row = { id: 'project-manual', title: 'Manual', scope: 'unlisted', source: 'user', url: 'https://example.com/manual.pdf', cached: false, indexed: false,
+            service: { scope: 'project', parent, name: 'https://example.com/manual.pdf', view: 'the Target Documents view' } } as unknown as DocRef;
+        assert.strictEqual(await fresh.serviceEntry(row), undefined, 'without its solution the service would take it for the user\'s own entry');
+        const own = { ...row, service: { ...(row.service as object), scope: 'user' } } as unknown as DocRef;
+        assert.deepStrictEqual(await fresh.serviceEntry(own), { parent, name: 'https://example.com/manual.pdf' }, 'a row of the user needs no solution');
+    });
+
     test('a document is named to the service by its parent and name; a web document it does not list yet is added as a reference first', async () => {
         const service = world.host.documentService?.()?.service;
         assert.ok(service, 'the world runs the document service');
@@ -721,6 +932,35 @@ suite('PackDocsHandler for the panel, the Target Documents view and the commands
         assert.strictEqual((await service.getDocuments(device)).length, count);
         // A file of the pack has no address the service could fetch.
         assert.strictEqual(await handler.serviceEntry(byId(after, 'stm32f7xx-dfp/test-rm')), undefined);
+    });
+
+    test('the view\'s context keeps the solution of the target it resolved while a listing of another target runs', async () => {
+        const chosen = serviceWith(world, world.host.fetchFn!).documentService!()!;
+        let release: () => void = () => undefined;
+        let hold: Promise<void> | undefined = new Promise<void>((resolve) => { release = resolve; });
+        let held = 0;
+        const getDocuments = chosen.service.getDocuments.bind(chosen.service);
+        chosen.service.getDocuments = async (parent, solution) => {
+            const wait = hold;
+            if (wait) {
+                held++;
+                await wait;
+            }
+            return getDocuments(parent, solution);
+        };
+        const h = new PackDocsHandler({ ...world.host, documentService: () => chosen }, options(world));
+        const pending = h.serviceContext();
+        for (let round = 0; round < 200 && held === 0; round++) {
+            await new Promise((resolve) => setTimeout(resolve, 2));
+        }
+        assert.ok(held > 0, 'the context waits for the service');
+        hold = undefined;
+        // A listing of a pack and device, without a solution, completes while the context waits.
+        await h.handleListTargetDocs({ pack: 'Keil::STM32F7xx_DFP', device: 'STM32F756ZGTx' });
+        release();
+        const context = await pending;
+        const run = (await world.host.findCbuildRunFiles())[0];
+        assert.strictEqual(context?.solution, path.resolve(path.dirname(run), 'TFLiteRT_HelloWorld.csolution.yml'));
     });
 
     test('without a document service there is no context, no entry and no place of its own', async () => {

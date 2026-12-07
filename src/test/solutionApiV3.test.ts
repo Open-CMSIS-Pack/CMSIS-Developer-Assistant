@@ -211,7 +211,7 @@ function noticeWindow(extension: SolutionExtensionHandle | undefined, answer?: s
 }
 
 const TOO_OLD_NOTICE = 'CMSIS Developer Assistant: the CMSIS Solution extension 1.72.0 is too old. Build, load, run and target selection by an agent '
-    + '(cmsis_action, cmsis_query) need its API version 3, which a release after 1.72.0 brings; update CMSIS Solution to use them.';
+    + '(cmsis_action, cmsis_query) need its API version 3, which CMSIS Solution 1.74.0 and later offer; update CMSIS Solution to use them.';
 
 suite('CMSIS Solution API version 3 (2.9.1)', () => {
     suite('the notice of a CMSIS Solution that is too old (2.9.4)', () => {
@@ -318,7 +318,7 @@ suite('CMSIS Solution API version 3 (2.9.1)', () => {
             const refused = await refusalOf(acquireSolutionApi(handle, 'cmsis_query {what:\'boards\'}', CLOCK), 'TOOL_DISABLED');
             assert.strictEqual(refused.message,
                 'cmsis_query {what:\'boards\'} not attempted: the CMSIS Solution extension 1.72.1-86 offers no API version 3 (No API version 3 found).');
-            assert.match(refused.hint ?? '', /API version 3, which comes with a release after 1\.72\.0/);
+            assert.match(refused.hint ?? '', /API version 3, which CMSIS Solution 1\.74\.0 and later offer/);
             assert.deepStrictEqual(handle.asked, [3]);
             assert.strictEqual(peekSolutionApi(handle), undefined, 'the getters get no API object either');
         });
@@ -328,7 +328,7 @@ suite('CMSIS Solution API version 3 (2.9.1)', () => {
             assert.ok(v3Method(got, 'getToolchains'));
             const refused = await refusalOf(Promise.resolve().then(() => requireV3Method(got, 'convertSolution', 'CMSIS \'convert\'')), 'TOOL_DISABLED');
             assert.strictEqual(refused.message, 'CMSIS \'convert\' not attempted: the CMSIS Solution extension offers no convertSolution (API version 3).');
-            assert.match(refused.hint ?? '', /API version 3, which comes with a release after 1\.72\.0/);
+            assert.match(refused.hint ?? '', /API version 3, which CMSIS Solution 1\.74\.0 and later offer/);
         });
 
         test('a version 3 without the catalog methods is refused: version 2 is not taken in its place', async () => {
@@ -344,7 +344,7 @@ suite('CMSIS Solution API version 3 (2.9.1)', () => {
             assert.strictEqual(solutionApiTooOld(old), true);
             assert.strictEqual(solutionTooOldLine(old),
                 'CMSIS Solution 1.72.0 is too old: it offers no API version 3, so cmsis_query and cmsis_action are refused until the user updates it '
-                + '(a release after 1.72.0); only cmsis_action status, and open_solution for a folder that is not open yet, still answer. '
+                + '(to 1.74.0 or later); only cmsis_action status, and open_solution for a folder that is not open yet, still answer. '
                 + 'flash and the debugging, documentation and build-artefact tools work as before.');
             assert.strictEqual(solutionTooOldLine(installed({ 3: v3() })), undefined);
             assert.strictEqual(solutionTooOldLine(installed({ 2: v2() }, { active: false })), undefined, 'not active yet: its API is not known');
@@ -408,6 +408,14 @@ suite('CMSIS Solution API version 3 (2.9.1)', () => {
             assert.deepStrictEqual(await activeTargetAnswer(asking(slow)), { active: 'HP@debug' }, 'a list that does not come leaves the active one');
         });
 
+        test('a list of targets that does not come leaves the active one within the status line\'s grace', async () => {
+            const slow = v3({ getTargets: () => never<string[]>() });
+            const began = Date.now();
+            const answer = await activeTargetAnswer({ extensionActive: () => true, api: () => slow });
+            assert.deepStrictEqual(answer, { active: 'HP@debug' });
+            assert.ok(Date.now() - began < 250, `answered after ${Date.now() - began} ms`);
+        });
+
         test('a getter of version 3 that does not answer in time is no answer', async () => {
             const api = v3({ getCbuildRunFile: () => never<string>() });
             assert.strictEqual(await askSolution('getCbuildRunFile', asking(api)), undefined);
@@ -431,6 +439,21 @@ suite('CMSIS Solution API version 3 (2.9.1)', () => {
             resetApiToolsEnvironment();
             text = 'cmsis-tools-environment: {}';
             assert.strictEqual(await apiToolsEnvironment(source(api)), text);
+        });
+
+        test('an ask from before the reset does not replace the answer of the ask after it', async () => {
+            let answerOld: (text: string) => void = () => undefined;
+            let asks = 0;
+            const api = v3({
+                getToolsEnvironment: () => (++asks === 1 ? new Promise<string>((resolve) => { answerOld = resolve; }) : Promise.resolve('cmsis-tools-environment: {} # new')),
+            });
+            const old = apiToolsEnvironment(source(api));
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            resetApiToolsEnvironment();
+            assert.strictEqual(await apiToolsEnvironment(source(api)), 'cmsis-tools-environment: {} # new');
+            answerOld('cmsis-tools-environment: {} # old');
+            await old;
+            assert.strictEqual(cachedApiToolsEnvironment(source(api, false)), 'cmsis-tools-environment: {} # new');
         });
 
         test('no answer: without version 3, an inactive extension, an empty text, a rejection, or none within the fence', async () => {
@@ -503,10 +526,73 @@ suite('CMSIS Solution API version 3 (2.9.1)', () => {
             ].join('\n'));
         });
 
+        test('packs missing with a name: an empty list is no claim that nothing is missing (p07-2)', async () => {
+            // CMSIS Solution 1.74.0 applies the name to the missing list as well.
+            const missing = [{ pack: 'Vendor::Board_DFP@1.0.0', origin: 'Blinky.csolution.yml' }, { pack: 'ARM::CMSIS@6.2.0', origin: 'Blinky.cproject.yml' }];
+            const api = v3({ getPacks: async (options?: ApiPackQuery) => {
+                const text = options?.filter?.text?.toLowerCase();
+                return { packs: missing.filter((entry) => !text || entry.pack.toLowerCase().includes(text)) };
+            } });
+            const filtered = await ask(api, { what: 'packs', scope: 'missing', context: 'Blinky.Debug+HP', name: 'Nordic' });
+            assert.strictEqual(filtered.text, [
+                'Packs (missing, name \'Nordic\', context Blinky.Debug+HP): none.',
+                'No missing pack matches name \'Nordic\': omit name to check for other missing packs.',
+            ].join('\n'));
+            assert.deepStrictEqual(filtered.data, { what: 'packs', scope: 'missing', context: 'Blinky.Debug+HP', total: 0, listed: 0, entries: [] });
+            const matched = await ask(api, { what: 'packs', scope: 'missing', context: 'Blinky.Debug+HP', name: 'cmsis' });
+            assert.match(matched.text, /^Packs \(missing, name 'cmsis', context Blinky\.Debug\+HP\): 1\.\n- ARM::CMSIS@6\.2\.0 /);
+            assert.match(matched.text, /\nInstall each with cmsis_action/);
+            const several = await ask(api, { what: 'packs', scope: 'missing', context: 'Blinky.Debug+HP' });
+            assert.match(several.text, /^Packs \(missing, context Blinky\.Debug\+HP\): 2\./);
+            // Without a name an empty list is the whole answer, as before.
+            const none = await ask(v3({ getPacks: async () => ({ packs: [] }) }), { what: 'packs', scope: 'missing', context: 'Blinky.Debug+HP' });
+            assert.strictEqual(none.text, 'Packs (missing, context Blinky.Debug+HP): none.\nNothing to install for this context.');
+            const used = await ask(v3({ getPacks: async () => ({ packs: [] }) }), { what: 'packs', scope: 'used', context: 'Blinky.Debug+HP', name: 'Nordic' });
+            assert.strictEqual(used.text, 'Packs (used, name \'Nordic\', context Blinky.Debug+HP): none.');
+        });
+
         test('packs: an unknown context is INVALID_ARGUMENT with the form a context has', async () => {
             const refused = await refusalOf(ask(v3(), { what: 'packs', scope: 'used', context: 'Nope' }), 'INVALID_ARGUMENT');
             assert.match(refused.message, /getPacks rejected \(Unknown context: Nope\)/);
             assert.match(refused.hint ?? '', /<project>\.<build-type>\+<target-type>/);
+        });
+
+        test('packs missing: a version install_pack refuses is not offered for install', async () => {
+            const api = v3({ getPacks: async () => ({ packs: [{ pack: 'Vendor::DFP@1.2', origin: 'Blinky.csolution.yml' }] }) });
+            const reply = await ask(api, { what: 'packs', scope: 'missing', context: 'Blinky.Debug+HP' });
+            const entries = reply.data?.entries as Array<{ install?: string }> | undefined;
+            assert.strictEqual(entries?.[0].install, undefined, JSON.stringify(entries));
+            assert.match(reply.text, /- Vendor::DFP@1\.2 \(required by Blinky\.csolution\.yml\) → no exact version: cmsis_query \{what:'packs', name:'DFP'\} lists the versions there are/);
+        });
+
+        test('packs: a solution or target change during the query is no wrong context (p07-8)', async () => {
+            // The words CMSIS Solution 1.74.0 rejects with when the target changes while it answers.
+            const changed = v3({ getPacks: async () => { throw new Error('Solution or context changed during used pack query'); } });
+            const failed = await refusalOf(ask(changed, { what: 'packs', scope: 'used', context: 'Blinky.Debug+HP' }), 'TASK_FAILED');
+            assert.match(failed.message, /getPacks rejected \(Solution or context changed during used pack query\)/);
+            assert.doesNotMatch(failed.hint ?? '', /<project>\.<build-type>\+<target-type>/);
+            // True also when the solution was unloaded meanwhile: the retry waits for it to be loaded.
+            assert.strictEqual(failed.hint, 'The solution or its active target changed while CMSIS Solution answered: once the solution '
+                + 'you mean is loaded, ask again with a context of its active target set.');
+            const missingRace = v3({ getPacks: async () => { throw new Error('Solution or context changed during missing pack query'); } });
+            await refusalOf(ask(missingRace, { what: 'packs', scope: 'missing', context: 'Blinky.Debug+HP' }), 'TASK_FAILED');
+            // CMSIS Solution echoes the context it does not know; words of the race inside it are no race.
+            const echoed = v3({ getPacks: async () => { throw new Error('Unknown pack context: Changed During Boot.Debug+HE'); } });
+            const named = await refusalOf(ask(echoed, { what: 'packs', scope: 'used', context: 'Changed During Boot.Debug+HE' }), 'INVALID_ARGUMENT');
+            assert.match(named.hint ?? '', /<project>\.<build-type>\+<target-type>/);
+            const echoedRace = v3({ getPacks: async () => { throw new Error('Unknown pack context: Solution or context changed during used pack query'); } });
+            await refusalOf(ask(echoedRace, { what: 'packs', scope: 'used', context: 'Solution or context changed during used pack query' }), 'INVALID_ARGUMENT');
+            const tail = 'x). CMSIS Solution\'s getPacks rejected (Solution or context changed during used pack query';
+            const echoedTail = v3({ getPacks: async () => { throw new Error(`Unknown pack context: ${tail}`); } });
+            await refusalOf(ask(echoedTail, { what: 'packs', scope: 'used', context: tail }), 'INVALID_ARGUMENT');
+            // Its rejection of a context the active target set does not have stays INVALID_ARGUMENT with the form.
+            const unknown = v3({ getPacks: async () => { throw new Error('Unknown pack context: Blinky.Debug+HE'); } });
+            const refused = await refusalOf(ask(unknown, { what: 'packs', scope: 'missing', context: 'Blinky.Debug+HE' }), 'INVALID_ARGUMENT');
+            assert.match(refused.hint ?? '', /<project>\.<build-type>\+<target-type>/);
+            // A rejection that does not name a context stays TASK_FAILED with the general hint.
+            const unloaded = v3({ getPacks: async () => { throw new Error('Used pack query requires a loaded solution'); } });
+            const other = await refusalOf(ask(unloaded, { what: 'packs', scope: 'used', context: 'Blinky.Debug+HP' }), 'TASK_FAILED');
+            assert.strictEqual(other.hint, 'get_recent_problems shows what the extension reported.');
         });
 
         test('toolchains and debuggers: as registered, and the adapters labelled as a catalog', async () => {
@@ -539,6 +625,59 @@ suite('CMSIS Solution API version 3 (2.9.1)', () => {
             assert.strictEqual(reply.data?.withheld, 3);
         });
 
+        test('environment: a URL with a user\'s password is withheld under any name; one without a password is shown', async () => {
+            const yaml = [
+                'cmsis-tools-environment:',
+                '  environment:',
+                '    variables:',
+                '      HTTPS_PROXY: http://alice:example-password@proxy.example:8080',
+                '      HTTP_PROXY: http://proxy.example:8080',
+                '      USER_ONLY: http://alice@proxy.example:8080',
+                '      USER_EMPTY: http://alice:@proxy.example:8080',
+                '      AT_IN_PATH: http://proxy.example:8080/a@b',
+            ].join('\n');
+            const passAll = (_name: string, value: string): { value: string; redacted: boolean } => ({ value, redacted: false });
+            const reply = await ask(v3({ getToolsEnvironment: async () => yaml }), { what: 'environment' }, soon(), passAll);
+            assert.ok(!reply.text.includes('example-password'), reply.text);
+            assert.ok(!JSON.stringify(reply.data).includes('example-password'));
+            assert.match(reply.text, /HTTPS_PROXY=<redacted: possible secret>/);
+            assert.strictEqual(reply.data?.withheld, 1);
+            assert.deepStrictEqual(reply.data?.variables, {
+                AT_IN_PATH: 'http://proxy.example:8080/a@b',
+                USER_EMPTY: 'http://alice:@proxy.example:8080',
+                HTTP_PROXY: 'http://proxy.example:8080',
+                HTTPS_PROXY: '<redacted: possible secret>',
+                USER_ONLY: 'http://alice@proxy.example:8080',
+            });
+            const unredacted = await ask(v3({ getToolsEnvironment: async () => yaml }), { what: 'environment' });
+            assert.match(unredacted.text, /HTTPS_PROXY=http:\/\/alice:example-password@proxy\.example:8080/, 'without redaction every value is shown');
+        });
+
+        test('environment: a proxy setting without a scheme is read as an authority, and its password is withheld', async () => {
+            const yaml = [
+                'cmsis-tools-environment:',
+                '  environment:',
+                '    variables:',
+                '      HTTPS_PROXY: alice:example-password@proxy.example:8080',
+                '      all_proxy: bob:other-password@proxy.example:1080',
+                '      HTTP_PROXY: proxy.example:8080',
+                '      NOT_A_PROXY: carol:kept@example',
+            ].join('\n');
+            const passAll = (_name: string, value: string): { value: string; redacted: boolean } => ({ value, redacted: false });
+            const reply = await ask(v3({ getToolsEnvironment: async () => yaml }), { what: 'environment' }, soon(), passAll);
+            for (const secret of ['example-password', 'other-password']) {
+                assert.ok(!reply.text.includes(secret), reply.text);
+                assert.ok(!JSON.stringify(reply.data).includes(secret));
+            }
+            assert.strictEqual(reply.data?.withheld, 2);
+            assert.deepStrictEqual(reply.data?.variables, {
+                all_proxy: '<redacted: possible secret>',
+                HTTP_PROXY: 'proxy.example:8080',
+                HTTPS_PROXY: '<redacted: possible secret>',
+                NOT_A_PROXY: 'carol:kept@example',
+            });
+        });
+
         test('a getter waiting for Arm Tools answers running; a version 2 is TOOL_DISABLED for each kind', async () => {
             const waiting = await ask(v3({ getToolchains: () => never() }), { what: 'toolchains' }, soon(50));
             assert.strictEqual(waiting.status, 'running');
@@ -551,6 +690,15 @@ suite('CMSIS Solution API version 3 (2.9.1)', () => {
         test('a rejection is TASK_FAILED naming the method', async () => {
             const refused = await refusalOf(ask(v3({ getDebuggers: async () => { throw new Error('Unable to load debugger adapters'); } }), { what: 'debuggers' }), 'TASK_FAILED');
             assert.strictEqual(refused.message, 'cmsis_query {what:\'debuggers\'} failed: CMSIS Solution\'s getDebuggers rejected (Unable to load debugger adapters).');
+        });
+
+        test('environment: a document that cannot be read is TASK_FAILED, not an empty environment', async () => {
+            for (const yaml of ['cmsis-tools-environment:\n  environment:\n    variables: [unclosed', 'other-root:\n  environment:\n    path: []']) {
+                const refused = await refusalOf(ask(v3({ getToolsEnvironment: async () => yaml }), { what: 'environment' }), 'TASK_FAILED');
+                assert.match(refused.message, /^cmsis_query \{what:'environment'\} failed: CMSIS Solution's tools environment could not be read \(/);
+            }
+            const empty = await ask(v3({ getToolsEnvironment: async () => 'cmsis-tools-environment: {}' }), { what: 'environment' });
+            assert.strictEqual(empty.status, 'ok', 'an environment without entries is one');
         });
     });
 
@@ -567,6 +715,14 @@ suite('CMSIS Solution API version 3 (2.9.1)', () => {
                 assert.ok(caught instanceof ToolError && caught.code === 'TASK_FAILED');
                 assert.match(caught.message, /^❌ CMSIS 'convert': csolution convert failed \(severity error, 1 error\(s\), 1 warning\(s\)\) after .*:\n {2}error: required pack: ARM::CMSIS-RTX@5\.9\.0 not installed\n {2}warning: w$/);
                 assert.match(caught.hint ?? '', /scope:'missing'/);
+                return true;
+            });
+        });
+        test('a failure whose reason is only in the tools\' output shows it after the warnings', () => {
+            assert.throws(() => convertResult('CMSIS \'convert\'', { success: false, severity: 'error', detection: false,
+                logMessages: { warnings: ['w'] }, toolsOutputMessages: ['error cpackget: download failed'] }, 900), (caught: unknown) => {
+                assert.ok(caught instanceof ToolError && caught.code === 'TASK_FAILED');
+                assert.match(caught.message, /:\n {2}warning: w\n {2}error cpackget: download failed$/);
                 return true;
             });
         });

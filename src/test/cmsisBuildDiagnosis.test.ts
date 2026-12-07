@@ -650,6 +650,28 @@ suite('build diagnosis (#15)', () => {
         assert.match(done.diagnosis?.text ?? '', /^No error lines: the diagnostic re-run of cbuild was stopped because another build started;/);
     });
 
+    test('a build that fails while an older failed build still asks for its environment keeps its re-run', async () => {
+        const w = make({ environment: false });
+        const bin = path.join(w.dir, 'toolbox', 'bin').replace(/\\/g, '/');
+        const environment = ['cmsis-tools-environment:', '  environment:', '    path:', `      - ${bin}`, '  tools:',
+            '    - name: CMSIS-Toolbox', `      directory: ${bin}`, ''].join('\n');
+        // CMSIS Solution answers the older build's ask late, the newer one's at once.
+        let answerOlder: (text: string) => void = () => undefined;
+        let asks = 0;
+        w.host.apiToolsEnvironment = () => (++asks === 1 ? new Promise<string>((resolve) => { answerOlder = resolve; }) : Promise.resolve(environment));
+        const older = failBuild(w).job;
+        await until(() => asks === 1, 'the older build asks for the environment');
+        const newer = failBuild(w).job;
+        await until(() => w.children.length === 1, 'the newer build\'s re-run was spawned');
+        answerOlder(environment);
+        await rounds();
+        assert.deepStrictEqual(w.killed, [], 'the older build does not stop the newer one\'s re-run');
+        w.children[0].finish(1, GCC_LOG);
+        assert.strictEqual((await diagnosed(w, newer.id)).diagnosis?.errorCount, 2);
+        assert.strictEqual(w.children.length, 1, 'the older build is not re-run');
+        assert.match((await diagnosed(w, older.id)).diagnosis?.text ?? '', /^No error lines: the diagnostic re-run of cbuild was stopped because another build started;/);
+    });
+
     test('cmsis_action stop_build stops a running re-run: the lines it printed before count, and its log is cut and marked', async () => {
         const w = make();
         const { job } = failBuild(w);
@@ -1088,7 +1110,7 @@ suite('build diagnosis (#15)', () => {
                 /clean on MPS3 ⚠️ exit 0, not confirmed [\d.]+ s ago \(job c-1, .*\nClean job c-1 exited 0, but that does not confirm it: out\/Blinky/);
         });
 
-        test('nothing built before, or a solution named through a variable: cleaned, and the result says what it could tell', async () => {
+        test('nothing built before: cleaned; a solution named through a variable: not confirmed, and the result says what it could tell', async () => {
             const w = make();
             const none = await diagnosed(w, runClean(w, () => undefined).id);
             assert.strictEqual(none.diagnosis?.check, 'cleaned');
@@ -1097,8 +1119,9 @@ suite('build diagnosis (#15)', () => {
             // The solution named through a variable, and CMSIS Solution does not say which one is active either.
             w.host.solutionFile = async () => undefined;
             const unknown = await diagnosed(w, runClean(w, () => undefined, { solution: '${command:cmsis-csolution.getSolutionFile}' }).id);
-            assert.strictEqual(unknown.diagnosis?.check, 'cleaned');
-            assert.strictEqual(unknown.diagnosis?.text, 'Which images were there before the clean is not known, so their removal was not checked.');
+            // CMSIS Solution reports exit 0 for a failed clean too, and there is nothing to compare with.
+            assert.strictEqual(unknown.diagnosis?.check, 'unverified');
+            assert.strictEqual(unknown.diagnosis?.text, 'Which images were there before the clean is not known, so their removal could not be checked.');
         });
 
         test('a clean whose task names no solution, as one started through CMSIS Solution\'s API: the active solution\'s images are read at its start', async () => {
@@ -1193,6 +1216,63 @@ suite('build diagnosis (#15)', () => {
             assert.ok(idle.includes('\nBuild job b-1 succeeded: 5 warnings in its output:\n'), idle);
         });
 
+        test('a link at the log path is replaced by the log, and the file outside the solution it named is left as it was', async function () {
+            if (process.platform === 'win32' || process.getuid?.() === 0) {
+                this.skip(); // links need privileges on Windows
+            }
+            const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cda-diagnosis-outside-'));
+            try {
+                const kept = path.join(outside, 'kept.txt');
+                fs.writeFileSync(kept, 'not a build log\n');
+                const missing = path.join(outside, 'missing.txt');
+                for (const [target, ending] of [[kept, 'resolves'], [missing, 'does not resolve']] as const) {
+                    const w = make();
+                    const capture = capturing(w);
+                    const logFile = logOfTarget(w, 'MPS3');
+                    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+                    fs.symlinkSync(target, logFile);
+                    const job = captured(w, capture, 0, { exitCode: 0, output: output('rebuild-ok') });
+                    const done = await diagnosed(w, job.id);
+                    assert.strictEqual(done.diagnosis?.logFile, logFile, `a link that ${ending}`);
+                    assert.ok(fs.lstatSync(logFile).isFile(), `a link that ${ending}: the log is a regular file now`);
+                    assert.ok(fs.readFileSync(logFile, 'utf8').startsWith('[cmsis-developer-assistant] Output of '), `a link that ${ending}`);
+                    w.dispose();
+                    current = undefined;
+                }
+                assert.strictEqual(fs.readFileSync(kept, 'utf8'), 'not a build log\n');
+                assert.ok(!fs.existsSync(missing), 'nothing is created where a dangling link pointed');
+            } finally {
+                fs.rmSync(outside, { recursive: true, force: true });
+            }
+        });
+
+        test('a log that replaces a link to an owner-only file is owner-only too', async function () {
+            if (process.platform === 'win32' || process.getuid?.() === 0) {
+                this.skip(); // links need privileges on Windows
+            }
+            const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cda-diagnosis-private-'));
+            try {
+                const kept = path.join(outside, 'owner-only.log');
+                fs.writeFileSync(kept, 'private\n', { mode: 0o600 });
+                fs.chmodSync(kept, 0o600);
+                const w = make();
+                const capture = capturing(w);
+                const logFile = logOfTarget(w, 'MPS3');
+                fs.mkdirSync(path.dirname(logFile), { recursive: true });
+                fs.symlinkSync(kept, logFile);
+                const job = captured(w, capture, 0, { exitCode: 0, output: output('rebuild-ok') });
+                const done = await diagnosed(w, job.id);
+                assert.strictEqual(done.diagnosis?.logFile, logFile);
+                assert.ok(fs.lstatSync(logFile).isFile(), 'the log is a regular file');
+                assert.strictEqual((fs.statSync(logFile).mode & 0o777).toString(8), '600');
+                assert.strictEqual(fs.readFileSync(kept, 'utf8'), 'private\n');
+                w.dispose();
+                current = undefined;
+            } finally {
+                fs.rmSync(outside, { recursive: true, force: true });
+            }
+        });
+
         test('a build without a warning says only whose exit code it is', async () => {
             const w = make();
             const capture = capturing(w);
@@ -1283,6 +1363,15 @@ suite('build diagnosis (#15)', () => {
             assert.strictEqual(done.diagnosis?.logFile, logOfTarget(w, 'MPS3@debug'));
             assert.ok(fs.readFileSync(logOfTarget(w, 'MPS3@debug'), 'utf8').startsWith('[cmsis-developer-assistant] Output of \'cbuild --active "" --schema\' as CMSIS Solution captured it;'));
             assert.ok(!fs.existsSync(logOfTarget(w, 'Other')));
+        });
+
+        test('a task that names the solution through a variable and the target set as it is writes the log of that target set', async () => {
+            const w = make();
+            const capture = capturing(w);
+            const task = buildTask(w, { solution: '${command:cmsis-csolution.getSolutionFile}', active: 'B' });
+            const done = await diagnosed(w, captured(w, capture, 0, { exitCode: 0, output: output('build-warning') }, task).id);
+            assert.strictEqual(done.diagnosis?.logFile, logOfTarget(w, 'B'), 'the task\'s target set, not the window\'s active one');
+            assert.ok(!fs.existsSync(logOfTarget(w, 'MPS3')));
         });
 
         test('a switch of the active target while the solution is still asked for does not rename the log', async () => {
@@ -1388,6 +1477,20 @@ suite('build diagnosis (#15)', () => {
             assert.deepStrictEqual([done.diagnosis?.check, done.diagnosis?.text], ['cleaned', 'cbuild exited 0, and out/Blinky/MPS3/Debug/Blinky.axf is still there.']);
         });
 
+        test('cbuild\'s own exit 0 confirms a clean whose images before were not known', async () => {
+            const w = make();
+            const capture = capturing(w);
+            builtLayout(w);
+            w.host.solutionFile = async () => undefined;
+            const cleanTask: FixtureTask = {
+                name: 'cbuild --clean', source: 'cmsis-csolution.build',
+                definition: { ...buildTask(w).definition, solution: '${command:cmsis-csolution.getSolutionFile}', clean: true },
+            };
+            const done = await diagnosed(w, captured(w, capture, 0, { exitCode: 0, output: output('clean') }, cleanTask, 'clean').id);
+            assert.deepStrictEqual([done.diagnosis?.check, done.diagnosis?.text],
+                ['cleaned', 'cbuild exited 0; which images were there before the clean is not known, so their removal was not checked.']);
+        });
+
         test('a result CMSIS Solution refuses leaves the build to the old check', async () => {
             const w = make();
             const capture = capturing(w);
@@ -1428,6 +1531,20 @@ suite('build diagnosis (#15)', () => {
             assert.match(early.text, /exited 0 after 3 s \(job b-1\); the output CMSIS Solution captured for it is still being read\. Call cmsis_action \{action:'status'\} for the result — do not start another build\./);
             w.clock.advance(w.clock.now() + 10_000);
             assert.strictEqual((await diagnosed(w, job.id)).diagnosis?.check, 'rebuilt');
+        });
+
+        test('cmsis_action stop_build while the captured result is awaited: when it does not come, cbuild is not re-run', async () => {
+            const w = make();
+            capturing(w);
+            const { job } = failBuild(w);
+            await rounds();
+            assert.strictEqual(w.tracker.job(job.id)?.diagnosis?.state, 'pending');
+            w.tracker.stopFollowUps();
+            w.clock.advance(w.clock.now() + 10_000);
+            await until(() => w.children.length > 0 || w.tracker.job(job.id)?.diagnosis?.state === 'done', 'a re-run or the diagnosis');
+            assert.strictEqual(w.children.length, 0, 'the stop came before the re-run could start');
+            assert.strictEqual(w.tracker.job(job.id)?.diagnosis?.text, 'No error lines: cmsis_action stop_build stopped the diagnostic re-run of cbuild before it started.\n'
+                + 'cmsis_action build re-runs cbuild with --log itself when it can.');
         });
 
         test('a host without getBuildResult is never asked, and builds are checked as before', async () => {

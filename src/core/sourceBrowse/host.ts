@@ -65,8 +65,13 @@ export interface SourceBrowseHost {
      * the client uses for it, its language and its text as the editor has it.
      */
     openDocument(file: string): Promise<OpenedDocument>;
-    /** The text of `file`: the editor's when the document is open there, else the file's; undefined when it cannot be read. */
-    readText(file: string): Promise<string | undefined>;
+    /**
+     * The text of `file`: the editor's when the document is open there, else
+     * the file's; undefined when it cannot be read. With `maxChars`, a file
+     * that is not open and is larger than that is read only as far as
+     * `readTextWithin` reads it.
+     */
+    readText(file: string, maxChars?: number): Promise<string | undefined>;
     /** A cancellation for one request; the tests run without. */
     cancellation?(): Cancellation;
     /** The folders that hold the images of the active target, to tell whether the index covers it; undefined when unknown. */

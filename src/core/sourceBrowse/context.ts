@@ -84,15 +84,28 @@ export interface CompileDatabase {
 
 /**
  * The compile database in `dir`; undefined when the folder has no
- * `compile_commands.json` or the file is no list of commands.
+ * `compile_commands.json`, the file is no list of commands, or it is no
+ * regular file: a named pipe without a writer would block the synchronous
+ * read, and with it the extension host.
  */
 export function readCompileDatabase(dir: string): CompileDatabase | undefined {
     const file = path.join(dir, 'compile_commands.json');
     let entries: unknown;
+    let descriptor: number | undefined;
     try {
-        entries = JSON.parse(fs.readFileSync(file, 'utf8'));
+        // Opened without waiting for a writer and checked on that same descriptor: a file that is swapped for a
+        // pipe between a check by name and the read cannot block it.
+        descriptor = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+        if (!fs.fstatSync(descriptor).isFile()) {
+            return undefined;
+        }
+        entries = JSON.parse(fs.readFileSync(descriptor, 'utf8'));
     } catch {
         return undefined;
+    } finally {
+        if (descriptor !== undefined) {
+            fs.closeSync(descriptor);
+        }
     }
     if (!Array.isArray(entries)) {
         return undefined;

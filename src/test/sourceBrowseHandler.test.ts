@@ -27,7 +27,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 import type { ClangdExtensionHandle } from '../core/sourceBrowse/clangdApi';
-import { ToolError, textOf } from '../core/toolResult';
+import { Refusal, ToolError, textOf } from '../core/toolResult';
 import { SOURCE_RELATIONS, SourceBrowseHandler, SourceFindArgs, SourceGetArgs } from '../sourceBrowseHandler';
 import { ScriptedClangd, SkippingClock, WindowScript, scriptedHost, serverError } from './sourceBrowseScript';
 
@@ -140,6 +140,32 @@ suite('Source browsing: the handler', () => {
         assert.match(await find({ name: 'scale' }), /\nscale: static-method in Inch\n/, 'a plain name is the first use, as before');
     });
 
+    test('a qualified name with a line is the symbol of that scope, also where another scope\'s member stands nearer', async () => {
+        // Line 5 is Inch::scale, line 6 Mile::scale: the nearest 'scale' is Inch's.
+        assert.match(await find({ name: 'Mile::scale', fileFullPath: 'src/shape.cpp', line: 5 }), /\nscale: static-method in Mile\n[\s\S]*\n {2}defined {4}src\/shape\.cpp:6\n/);
+        assert.match(await find({ name: 'Inch::scale', fileFullPath: 'src/shape.cpp', line: 6 }), /\nscale: static-method in Inch\n/);
+        assert.match(await find({ name: 'scale', fileFullPath: 'src/shape.cpp', line: 6 }), /\nscale: static-method in Mile\n/, 'a plain name is the one nearest the line, as before');
+        const other = await refusal(find({ name: 'Yard::scale', fileFullPath: 'src/shape.cpp', line: 5 }));
+        assert.strictEqual(other.code, 'INVALID_ARGUMENT');
+        assert.strictEqual(other.message, '\'Yard::scale\' does not stand in src/shape.cpp: where \'scale\' stands there, it is the name of another scope.');
+    });
+
+    test('an index hit whose place holds another name now is not taken for the name', async () => {
+        // The index still has led_lit where the file now has led_on (an outside change clangd has not indexed yet).
+        const send = server.sendRequest.bind(server);
+        server.sendRequest = async (method: string, params: unknown) => {
+            const query = (params as { query?: string } | undefined)?.query;
+            if (method === 'workspace/symbol' && query === 'led_lit') {
+                const stale = await send(method, { query: 'led_on' }) as Array<{ name: string }>;
+                return stale.filter((hit) => hit.name === 'led_on').map((hit) => ({ ...hit, name: 'led_lit' }));
+            }
+            return send(method, params);
+        };
+        const text = await find({ name: 'led_lit' });
+        assert.doesNotMatch(text, /led_on: function/);
+        assert.match(text, /\nled_lit: function\n[\s\S]*\n {2}found {6}from its use at /);
+    });
+
     test('a name in another case is found when no symbol has it as written', async () => {
         assert.match(await find({ name: 'LED_ON' }), /led_on: function/);
     });
@@ -148,6 +174,16 @@ suite('Source browsing: the handler', () => {
         const text = await find({ name: 'LED_COUNT' });
         assert.match(text, /LED_COUNT: macro\n {2}#define LED_COUNT 4U\n {2}defined {4}src\/led\.h:4\n {2}found {6}from its use at src\/led\.c:12 \(not in the index by name\)\n/);
         assert.match(text, /id {9}LED_COUNT@src\/led\.h:4:9\n {2}available {2}definition, references \(3 in 3 files\)$/);
+    });
+
+    test('a lost connection while a name is looked for at its uses is no absence of the name', async () => {
+        server.onRequest = (method) => {
+            if (method === 'textDocument/hover') {
+                throw new Error('Connection got disposed.');
+            }
+        };
+        const failed = await find({ name: 'LED_COUNT' }).then((text) => `answered: ${text}`, (caught: unknown) => (caught instanceof Error ? caught.message : String(caught)));
+        assert.strictEqual(failed, 'Connection got disposed.');
     });
 
     test('a name nobody has is answered with the nearest names and the other ways to ask', async () => {
@@ -186,6 +222,8 @@ suite('Source browsing: the handler', () => {
         const missing = await refusal(find({ fileFullPath: 'src/none.c' }));
         assert.strictEqual(missing.code, 'INVALID_ARGUMENT');
         assert.match(missing.message, /fileFullPath 'src\/none\.c' is not a file/);
+        // A relative path starts at the first workspace folder, as the first line of every reply says.
+        assert.match(missing.hint ?? '', /a path relative to the first workspace folder,/);
         const assembler = await refusal(find({ fileFullPath: 'src/startup.s' }));
         assert.strictEqual(assembler.code, 'INVALID_ARGUMENT');
         assert.match(assembler.message, /is no C or C\+\+ document for VS Code \(language 'arm'\)/);
@@ -358,6 +396,44 @@ suite('Source browsing: the handler', () => {
     });
 
     // --------------------------------------------------------------- refusals
+
+    test('a refusal of the arguments or of the workspace\'s state is logged at info; one that says clangd is missing stays an error', async () => {
+        const logged: Array<{ level: string; text: string }> = [];
+        const record = (level: string) => (text: string): void => {
+            logged.push({ level, text });
+        };
+        const log = { debug: record('debug'), info: record('info'), warn: record('warn'), error: record('error') };
+        const on = (script: WindowScript = {}): SourceBrowseHandler => new SourceBrowseHandler({ ...scriptedHost(server, new SkippingClock(), script), log }, { timeoutMs: 20_000 });
+        const routine = [
+            await refusal(find({ fileFullPath: 'src/none.c' }, on())),
+            await refusal(find({ fileFullPath: 'src/startup.s' }, on())),
+            await refusal(find({ fileFullPath: 'src/main.c', line: 13 }, on())),
+            await refusal(find({ fileFullPath: 'src/main.c', line: 2, name: 'record' }, on())),
+            await refusal(find({ fileFullPath: 'src/main.c', line: 400, name: 'main' }, on())),
+            await refusal(find({ fileFullPath: 'src/main.c', name: 'nothing_here' }, on())),
+            await refusal(find({ name: 'main' }, on({ folders: [] }))),
+            await refusal(find({ name: 'main' }, on({ arguments: [] }))),
+            await refusal(find({ name: 'main' }, on({ arguments: ['--compile-commands-dir', path.join(server.root, 'build')] }))),
+        ];
+        for (const refused of routine) {
+            assert.ok(refused instanceof Refusal, `a Refusal: [${refused.code}] ${refused.message}`);
+        }
+        assert.deepStrictEqual(logged.filter((entry) => entry.level === 'error'), [], 'no refusal of the arguments or the workspace is an error');
+        assert.strictEqual(logged.filter((entry) => entry.level === 'info' && /failed after/.test(entry.text)).length, routine.length);
+
+        const noExtension = await refusal(find({ name: 'main' }, on({ extension: null })));
+        assert.ok(!(noExtension instanceof Refusal), 'a missing clangd extension is no routine refusal');
+        assert.strictEqual(logged.filter((entry) => entry.level === 'error').length, 1);
+
+        // A compile database that is there and cannot be parsed is an error, as before: the user has to act.
+        const broken = path.join(server.root, 'broken');
+        fs.mkdirSync(broken);
+        fs.writeFileSync(path.join(broken, 'compile_commands.json'), '[{"file": "a.c", "dire');
+        const truncated = await refusal(find({ name: 'main' }, on({ arguments: ['--compile-commands-dir', broken] })));
+        assert.strictEqual(truncated.code, 'TOOL_DISABLED');
+        assert.ok(!(truncated instanceof Refusal), 'a truncated compile database is no routine refusal');
+        assert.strictEqual(logged.filter((entry) => entry.level === 'error').length, 2);
+    });
 
     test('no folder, no compile database, no clangd: each refusal says what is missing', async () => {
         const noFolder = await refusal(find({ name: 'main' }, windowWith({ folders: [] })));

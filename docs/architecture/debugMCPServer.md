@@ -220,8 +220,7 @@ documentation and build-artefact groups. While a group is off, its sentence
 names the setting that enables it instead.
 `src/test/debugSkillGuidance.test.ts` and `src/test/toolContract.test.ts`
 pin the phrases agents rely on; `debugSkillGuidance.test.ts` also holds the
-sentence on the current solution to end by character 3 900, so that the
-rules in front can grow by about 200 bytes before it leaves the 4 096
+sentence on the current solution to end within the 4 096
 characters Claude Code keeps.
 
 The first `get_session_status` of a session repeats the rules in one line
@@ -264,6 +263,7 @@ itself (see [Results](#results)). `src/packDocsTools.ts` and
 | Documentation (`registerPackDocsTools()`) | `packDocsEnabled`, and the session has a `packDocs` dispatch | `src/packDocsTools.ts`, then the dispatch |
 | Build artefacts (`registerBuildInfoTools()`) | `buildInfoEnabled`, and the session has a `packDocs` dispatch | `src/buildInfoTools.ts`, then the dispatch |
 | Knowledge (`registerKnowledgeTools()`) | the session has a `packDocs` dispatch; always enabled in the extension | `src/knowledgeTools.ts`, then the dispatch |
+| Source browsing (`registerSourceBrowseTools()`: `source_find`, `source_get`) | `sourceBrowsingEnabled`, and the session has a `packDocs` dispatch; experimental, off by default | `src/sourceBrowseTools.ts`, then the dispatch |
 | `list_debug_windows`, `select_debug_window` | the debugging handler is a window router | the router |
 | The `window` argument on the tools in `WINDOW_ARGUMENT_TOOLS` (`cmsis_action`, `flash`, `reset`, `serial_open`, `serial_capture`, `knowledge_search`) | the debugging handler is a window router | the router, which reads it and never forwards it |
 

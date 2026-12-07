@@ -129,6 +129,13 @@ export interface ActiveTargetAnswer {
 }
 
 /**
+ * How long the list of targets may take: below the 250 ms that
+ * `get_session_status` gives the target line, whose fallback is the list of
+ * the csolution file.
+ */
+const TARGET_LIST_MS = 150;
+
+/**
  * The active target set of the extension's active solution and, where API
  * version 3 lists them, the target sets the solution declares (#141).
  * Undefined when the extension gave no answer. Never throws.
@@ -143,7 +150,7 @@ export async function activeTargetAnswer(source: SolutionSource = VSCODE_SOLUTIO
     try {
         const getTargets = v3Method(source.api(), 'getTargets');
         if (getTargets) {
-            const listed: unknown = await withTimeout('cmsis getTargets', source.timeoutMs ?? SOLUTION_QUERY_MS, () => Promise.resolve(getTargets()));
+            const listed: unknown = await withTimeout('cmsis getTargets', Math.min(source.timeoutMs ?? SOLUTION_QUERY_MS, TARGET_LIST_MS), () => Promise.resolve(getTargets()));
             if (Array.isArray(listed)) {
                 declared = listed.filter((name): name is string => typeof name === 'string' && name.length > 0);
             }
@@ -152,6 +159,11 @@ export async function activeTargetAnswer(source: SolutionSource = VSCODE_SOLUTIO
         logger.debug(`getTargets: no answer (${caught instanceof Error ? caught.message : String(caught)})`);
     }
     return { ...(active !== undefined ? { active } : {}), ...(declared !== undefined ? { declared } : {}) };
+}
+
+/** The active target set as `getActiveTarget` answers it, without the list of declared ones; undefined without an answer. */
+export async function activeTargetSetName(source: SolutionSource = VSCODE_SOLUTION_SOURCE): Promise<string | undefined> {
+    return activeTargetSetOf(await askSolution('getActiveTarget', source));
 }
 
 /**
@@ -186,6 +198,8 @@ export const TOOLS_ENVIRONMENT_MS = 5_000;
 /** The last environment API version 3 answered, for the synchronous readers; never logged. */
 let lastToolsEnvironment: string | undefined;
 let toolsEnvironmentAsk: Promise<string | undefined> | undefined;
+/** Counts the resets: an ask started before the last one does not cache its answer. */
+let toolsEnvironmentGeneration = 0;
 
 /**
  * The window's tools environment as CMSIS Solution's API version 3 answers
@@ -204,6 +218,7 @@ export function apiToolsEnvironment(source: SolutionSource = VSCODE_SOLUTION_SOU
     if (toolsEnvironmentAsk !== undefined) {
         return toolsEnvironmentAsk;
     }
+    const generation = toolsEnvironmentGeneration;
     const ask = (async (): Promise<string | undefined> => {
         try {
             if (!safelyActive(source)) {
@@ -215,7 +230,10 @@ export function apiToolsEnvironment(source: SolutionSource = VSCODE_SOLUTION_SOU
             }
             const text: unknown = await withTimeout('cmsis getToolsEnvironment', ms, () => Promise.resolve(getter()));
             if (typeof text === 'string' && text.trim().length > 0) {
-                lastToolsEnvironment = text;
+                // An ask from before a reset answers its caller, but the environment may have changed since.
+                if (generation === toolsEnvironmentGeneration) {
+                    lastToolsEnvironment = text;
+                }
                 return text;
             }
             return undefined;
@@ -249,6 +267,7 @@ export function cachedApiToolsEnvironment(source: SolutionSource = VSCODE_SOLUTI
 
 /** Forget the cached environment: after an activation that rewrote the file, and between tests. */
 export function resetApiToolsEnvironment(): void {
+    toolsEnvironmentGeneration++;
     lastToolsEnvironment = undefined;
     toolsEnvironmentAsk = undefined;
 }

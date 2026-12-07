@@ -332,6 +332,10 @@ solution:
         const unknownSet = resolveTargetSelection(types, { type: 'HP', set: 'prod' });
         assert.ok(!unknownSet.ok && /no target-set 'prod'.*debug, release/.test(unknownSet.reason));
         assert.strictEqual(formatTargetChoices(types), 'HE, HP@debug, HP@release');
+        // The unnamed set of a type that also has named sets is offered as type@, the selector that takes exactly it (m07-3).
+        const mixed = [{ name: 'HP', sets: ['', 'release'] }, { name: 'HE', sets: [''] }, { name: 'MPS3', sets: [] }];
+        assert.strictEqual(formatTargetChoices(mixed), 'HP@, HP@release, HE, MPS3');
+        assert.deepStrictEqual(resolveTargetSelection(mixed, { type: 'HP', set: '' }), { ok: true, type: 'HP', set: '', setIndex: 0, name: 'HP' });
     });
 
     test('applyActiveSolution names the csolution relative to .vscode with forward slashes, as the extension does, and keeps the rest (#145)', () => {

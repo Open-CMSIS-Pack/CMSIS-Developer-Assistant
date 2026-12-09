@@ -12933,13 +12933,8 @@
             "category": "CMSIS Developer Assistant"
           },
           {
-            "command": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex",
-            "title": "Build Workspace Knowledge Index",
-            "category": "CMSIS Developer Assistant"
-          },
-          {
-            "command": "cmsis-developer-assistant.buildUserKnowledgeIndex",
-            "title": "Build User Knowledge Index",
+            "command": "cmsis-developer-assistant.buildLocalKnowledgeIndexes",
+            "title": "Build Local Knowledge Indexes",
             "category": "CMSIS Developer Assistant"
           },
           {
@@ -13458,11 +13453,7 @@
         },
         {
           "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
-        },
-        {
-          "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "subscribe",
@@ -13483,6 +13474,14 @@
         {
           "ev": "subscribe",
           "event": "fileSystemWatcher.onDidDelete:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "getExtension",
+          "id": "Arm.cmsis-csolution"
+        },
+        {
+          "ev": "subscribe",
+          "event": "window.onDidChangeWindowState"
         },
         {
           "ev": "createFileSystemWatcher",
@@ -14168,8 +14167,7 @@
             "cmsis-developer-assistant.targetDocs.remove",
             "cmsis-developer-assistant.targetDocs.dismiss",
             "cmsis-developer-assistant.targetDocs.add",
-            "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex",
-            "cmsis-developer-assistant.buildUserKnowledgeIndex",
+            "cmsis-developer-assistant.buildLocalKnowledgeIndexes",
             "cmsis-developer-assistant.configure",
             "cmsis-developer-assistant.resetPopupState",
             "cmsis-developer-assistant.selectTargetWindow",
@@ -14617,11 +14615,7 @@
         },
         {
           "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
-        },
-        {
-          "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "subscribe",
@@ -14642,6 +14636,14 @@
         {
           "ev": "subscribe",
           "event": "fileSystemWatcher.onDidDelete:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "getExtension",
+          "id": "Arm.cmsis-csolution"
+        },
+        {
+          "ev": "subscribe",
+          "event": "window.onDidChangeWindowState"
         },
         {
           "ev": "createFileSystemWatcher",
@@ -14819,8 +14821,7 @@
             "cmsis-developer-assistant.targetDocs.remove",
             "cmsis-developer-assistant.targetDocs.dismiss",
             "cmsis-developer-assistant.targetDocs.add",
-            "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex",
-            "cmsis-developer-assistant.buildUserKnowledgeIndex",
+            "cmsis-developer-assistant.buildLocalKnowledgeIndexes",
             "cmsis-developer-assistant.configure",
             "cmsis-developer-assistant.resetPopupState",
             "cmsis-developer-assistant.selectTargetWindow",
@@ -15218,11 +15219,7 @@
         },
         {
           "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
-        },
-        {
-          "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "subscribe",
@@ -15243,6 +15240,14 @@
         {
           "ev": "subscribe",
           "event": "fileSystemWatcher.onDidDelete:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "getExtension",
+          "id": "Arm.cmsis-csolution"
+        },
+        {
+          "ev": "subscribe",
+          "event": "window.onDidChangeWindowState"
         },
         {
           "ev": "createFileSystemWatcher",
@@ -15402,8 +15407,7 @@
             "cmsis-developer-assistant.targetDocs.remove",
             "cmsis-developer-assistant.targetDocs.dismiss",
             "cmsis-developer-assistant.targetDocs.add",
-            "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex",
-            "cmsis-developer-assistant.buildUserKnowledgeIndex",
+            "cmsis-developer-assistant.buildLocalKnowledgeIndexes",
             "cmsis-developer-assistant.configure",
             "cmsis-developer-assistant.resetPopupState",
             "cmsis-developer-assistant.selectTargetWindow",
@@ -15638,11 +15642,7 @@
         },
         {
           "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
-        },
-        {
-          "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "subscribe",
@@ -15782,8 +15782,7 @@
             "cmsis-developer-assistant.targetDocs.remove",
             "cmsis-developer-assistant.targetDocs.dismiss",
             "cmsis-developer-assistant.targetDocs.add",
-            "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex",
-            "cmsis-developer-assistant.buildUserKnowledgeIndex",
+            "cmsis-developer-assistant.buildLocalKnowledgeIndexes",
             "cmsis-developer-assistant.configure",
             "cmsis-developer-assistant.resetPopupState",
             "cmsis-developer-assistant.selectTargetWindow",
@@ -16202,11 +16201,7 @@
         },
         {
           "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
-        },
-        {
-          "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "subscribe",
@@ -16227,6 +16222,18 @@
         {
           "ev": "subscribe",
           "event": "fileSystemWatcher.onDidDelete:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "getExtension",
+          "id": "Arm.cmsis-csolution"
+        },
+        {
+          "ev": "getExtension",
+          "id": "Arm.cmsis-csolution"
+        },
+        {
+          "ev": "subscribe",
+          "event": "window.onDidChangeWindowState"
         },
         {
           "ev": "createFileSystemWatcher",
@@ -16390,8 +16397,7 @@
             "cmsis-developer-assistant.targetDocs.remove",
             "cmsis-developer-assistant.targetDocs.dismiss",
             "cmsis-developer-assistant.targetDocs.add",
-            "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex",
-            "cmsis-developer-assistant.buildUserKnowledgeIndex",
+            "cmsis-developer-assistant.buildLocalKnowledgeIndexes",
             "cmsis-developer-assistant.configure",
             "cmsis-developer-assistant.resetPopupState",
             "cmsis-developer-assistant.selectTargetWindow",
@@ -16839,11 +16845,7 @@
         },
         {
           "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
-        },
-        {
-          "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "subscribe",
@@ -16864,6 +16866,18 @@
         {
           "ev": "subscribe",
           "event": "fileSystemWatcher.onDidDelete:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "getExtension",
+          "id": "Arm.cmsis-csolution"
+        },
+        {
+          "ev": "getExtension",
+          "id": "Arm.cmsis-csolution"
+        },
+        {
+          "ev": "subscribe",
+          "event": "window.onDidChangeWindowState"
         },
         {
           "ev": "createFileSystemWatcher",
@@ -17027,8 +17041,7 @@
             "cmsis-developer-assistant.targetDocs.remove",
             "cmsis-developer-assistant.targetDocs.dismiss",
             "cmsis-developer-assistant.targetDocs.add",
-            "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex",
-            "cmsis-developer-assistant.buildUserKnowledgeIndex",
+            "cmsis-developer-assistant.buildLocalKnowledgeIndexes",
             "cmsis-developer-assistant.configure",
             "cmsis-developer-assistant.resetPopupState",
             "cmsis-developer-assistant.selectTargetWindow",
@@ -17469,11 +17482,7 @@
         },
         {
           "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
-        },
-        {
-          "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "subscribe",
@@ -17494,6 +17503,14 @@
         {
           "ev": "subscribe",
           "event": "fileSystemWatcher.onDidDelete:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "getExtension",
+          "id": "Arm.cmsis-csolution"
+        },
+        {
+          "ev": "subscribe",
+          "event": "window.onDidChangeWindowState"
         },
         {
           "ev": "createFileSystemWatcher",
@@ -17671,8 +17688,7 @@
             "cmsis-developer-assistant.targetDocs.remove",
             "cmsis-developer-assistant.targetDocs.dismiss",
             "cmsis-developer-assistant.targetDocs.add",
-            "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex",
-            "cmsis-developer-assistant.buildUserKnowledgeIndex",
+            "cmsis-developer-assistant.buildLocalKnowledgeIndexes",
             "cmsis-developer-assistant.configure",
             "cmsis-developer-assistant.resetPopupState",
             "cmsis-developer-assistant.selectTargetWindow",
@@ -17790,11 +17806,7 @@
         },
         {
           "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
-        },
-        {
-          "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "subscribe",
@@ -17815,6 +17827,10 @@
         {
           "ev": "subscribe",
           "event": "fileSystemWatcher.onDidDelete:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "subscribe",
+          "event": "window.onDidChangeWindowState"
         },
         {
           "ev": "createFileSystemWatcher",
@@ -17895,7 +17911,7 @@
         },
         {
           "ev": "step",
-          "name": "command cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
+          "name": "command cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "diagnostics.set",
@@ -17932,7 +17948,7 @@
         },
         {
           "ev": "step",
-          "name": "command cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
+          "name": "command cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "rename",
@@ -18020,11 +18036,7 @@
         },
         {
           "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
-        },
-        {
-          "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "subscribe",
@@ -18045,6 +18057,10 @@
         {
           "ev": "subscribe",
           "event": "fileSystemWatcher.onDidDelete:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "subscribe",
+          "event": "window.onDidChangeWindowState"
         },
         {
           "ev": "createFileSystemWatcher",
@@ -18076,7 +18092,7 @@
         },
         {
           "ev": "step",
-          "name": "command cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
+          "name": "command cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "warning",
@@ -18151,15 +18167,11 @@
       "events": [
         {
           "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
-        },
-        {
-          "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "step",
-          "name": "command cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
+          "name": "command cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "createDiagnosticCollection",
@@ -18188,7 +18200,7 @@
         },
         {
           "ev": "step",
-          "name": "command cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
+          "name": "command cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "diagnostics.delete",
@@ -18227,7 +18239,7 @@
         },
         {
           "ev": "step",
-          "name": "command cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
+          "name": "command cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "rename",
@@ -18277,7 +18289,7 @@
     },
     {
       "id": "knowledge/user-index",
-      "about": "the user's own units in ~/.cmsis/kb: asked about like a workspace folder's, Build Index writes ~/.cmsis/knowledge.db; Build User Knowledge Index builds at any time; a broken unit is reported and the index kept; a workspace folder below the home folder keeps its entries in the Problems view; without units the command says where they go",
+      "about": "the user's own units in ~/.cmsis/kb: asked about like a workspace folder's, Build Index writes ~/.cmsis/knowledge.db; Build Local Knowledge Indexes builds it, and the workspace folder's, at any time; a broken unit is reported and the index kept; a workspace folder below the home folder keeps its entries in the Problems view; without the user's units the command builds the workspace folder's",
       "events": [
         {
           "ev": "step",
@@ -18285,11 +18297,7 @@
         },
         {
           "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
-        },
-        {
-          "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "subscribe",
@@ -18310,6 +18318,10 @@
         {
           "ev": "subscribe",
           "event": "fileSystemWatcher.onDidDelete:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "subscribe",
+          "event": "window.onDidChangeWindowState"
         },
         {
           "ev": "createFileSystemWatcher",
@@ -18408,11 +18420,11 @@
         },
         {
           "ev": "step",
-          "name": "the command for the user's units: built again, the entry of the workspace folder stays"
+          "name": "the command: the user's units and the workspace folder's built again, the entry of the workspace folder stays"
         },
         {
           "ev": "step",
-          "name": "command cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "name": "command cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "rename",
@@ -18433,6 +18445,41 @@
           "message": "CMSIS Developer Assistant: built the index of your knowledge units in <w>/home/.cmsis/kb: 2 units."
         },
         {
+          "ev": "rename",
+          "from": "<w>/home/work/.cmsis/.knowledge.db.tmp-<pid>",
+          "to": "<w>/home/work/.cmsis/knowledge.db"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/home/work/.cmsis/.knowledge.db.tmp-<pid>"
+        },
+        {
+          "ev": "diagnostics.delete",
+          "name": "cmsis-knowledge",
+          "file": "<w>/home/work/.cmsis/kb/concept-w.md"
+        },
+        {
+          "ev": "diagnostics.set",
+          "name": "cmsis-knowledge",
+          "file": "<w>/home/work/.cmsis/kb/concept-w.md",
+          "diagnostics": [
+            {
+              "line": 2,
+              "severity": 1,
+              "message": "no 'license': name the licence of the unit's text (an SPDX identifier)",
+              "source": "knowledge index"
+            }
+          ]
+        },
+        {
+          "ev": "info",
+          "message": "CMSIS Developer Assistant: built the knowledge index of home/work: 1 unit, 1 warning.",
+          "items": [
+            "Show Problems"
+          ],
+          "answer": "<dismissed>"
+        },
+        {
           "ev": "step",
           "name": "a broken unit of the user: reported, the index kept"
         },
@@ -18443,7 +18490,7 @@
         },
         {
           "ev": "step",
-          "name": "command cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "name": "command cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "diagnostics.set",
@@ -18472,6 +18519,41 @@
           "answer": "<dismissed>"
         },
         {
+          "ev": "rename",
+          "from": "<w>/home/work/.cmsis/.knowledge.db.tmp-<pid>",
+          "to": "<w>/home/work/.cmsis/knowledge.db"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/home/work/.cmsis/.knowledge.db.tmp-<pid>"
+        },
+        {
+          "ev": "diagnostics.delete",
+          "name": "cmsis-knowledge",
+          "file": "<w>/home/work/.cmsis/kb/concept-w.md"
+        },
+        {
+          "ev": "diagnostics.set",
+          "name": "cmsis-knowledge",
+          "file": "<w>/home/work/.cmsis/kb/concept-w.md",
+          "diagnostics": [
+            {
+              "line": 2,
+              "severity": 1,
+              "message": "no 'license': name the licence of the unit's text (an SPDX identifier)",
+              "source": "knowledge index"
+            }
+          ]
+        },
+        {
+          "ev": "info",
+          "message": "CMSIS Developer Assistant: built the knowledge index of home/work: 1 unit, 1 warning.",
+          "items": [
+            "Show Problems"
+          ],
+          "answer": "<dismissed>"
+        },
+        {
           "ev": "step",
           "name": "the fix: built again, the user's entry cleared"
         },
@@ -18485,7 +18567,7 @@
         },
         {
           "ev": "step",
-          "name": "command cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "name": "command cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "rename",
@@ -18511,8 +18593,43 @@
           "message": "CMSIS Developer Assistant: built the index of your knowledge units in <w>/home/.cmsis/kb: 2 units."
         },
         {
+          "ev": "rename",
+          "from": "<w>/home/work/.cmsis/.knowledge.db.tmp-<pid>",
+          "to": "<w>/home/work/.cmsis/knowledge.db"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/home/work/.cmsis/.knowledge.db.tmp-<pid>"
+        },
+        {
+          "ev": "diagnostics.delete",
+          "name": "cmsis-knowledge",
+          "file": "<w>/home/work/.cmsis/kb/concept-w.md"
+        },
+        {
+          "ev": "diagnostics.set",
+          "name": "cmsis-knowledge",
+          "file": "<w>/home/work/.cmsis/kb/concept-w.md",
+          "diagnostics": [
+            {
+              "line": 2,
+              "severity": 1,
+              "message": "no 'license': name the licence of the unit's text (an SPDX identifier)",
+              "source": "knowledge index"
+            }
+          ]
+        },
+        {
+          "ev": "info",
+          "message": "CMSIS Developer Assistant: built the knowledge index of home/work: 1 unit, 1 warning.",
+          "items": [
+            "Show Problems"
+          ],
+          "answer": "<dismissed>"
+        },
+        {
           "ev": "step",
-          "name": "no units: the command says where they go"
+          "name": "no units of the user: the command builds the workspace folder's only"
         },
         {
           "ev": "remove",
@@ -18536,11 +18653,42 @@
         },
         {
           "ev": "step",
-          "name": "command cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "name": "command cmsis-developer-assistant.buildLocalKnowledgeIndexes"
+        },
+        {
+          "ev": "rename",
+          "from": "<w>/home/work/.cmsis/.knowledge.db.tmp-<pid>",
+          "to": "<w>/home/work/.cmsis/knowledge.db"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/home/work/.cmsis/.knowledge.db.tmp-<pid>"
+        },
+        {
+          "ev": "diagnostics.delete",
+          "name": "cmsis-knowledge",
+          "file": "<w>/home/work/.cmsis/kb/concept-w.md"
+        },
+        {
+          "ev": "diagnostics.set",
+          "name": "cmsis-knowledge",
+          "file": "<w>/home/work/.cmsis/kb/concept-w.md",
+          "diagnostics": [
+            {
+              "line": 2,
+              "severity": 1,
+              "message": "no 'license': name the licence of the unit's text (an SPDX identifier)",
+              "source": "knowledge index"
+            }
+          ]
         },
         {
           "ev": "info",
-          "message": "CMSIS Developer Assistant: there are no knowledge units in <w>/home/.cmsis/kb. Put your own units there as Markdown files, one per unit, and run the command again: the knowledge tools then find them in every workspace."
+          "message": "CMSIS Developer Assistant: built the knowledge index of home/work: 1 unit, 1 warning.",
+          "items": [
+            "Show Problems"
+          ],
+          "answer": "<dismissed>"
         },
         {
           "ev": "diagnostics.dispose",
@@ -18607,11 +18755,7 @@
         },
         {
           "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
-        },
-        {
-          "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "subscribe",
@@ -18632,6 +18776,10 @@
         {
           "ev": "subscribe",
           "event": "fileSystemWatcher.onDidDelete:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "subscribe",
+          "event": "window.onDidChangeWindowState"
         },
         {
           "ev": "createFileSystemWatcher",
@@ -18682,11 +18830,7 @@
         },
         {
           "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
-        },
-        {
-          "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "subscribe",
@@ -18707,6 +18851,10 @@
         {
           "ev": "subscribe",
           "event": "fileSystemWatcher.onDidDelete:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "subscribe",
+          "event": "window.onDidChangeWindowState"
         },
         {
           "ev": "createFileSystemWatcher",
@@ -18734,7 +18882,7 @@
         },
         {
           "ev": "step",
-          "name": "command cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "name": "command cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "rename",
@@ -18878,16 +19026,16 @@
       }
     },
     {
-      "id": "knowledge/home-folder-as-workspace-folder",
-      "about": "the home folder opened as a workspace folder is the user's: asked in the words for the user's units, one folder for both commands",
+      "id": "knowledge/solution-in-a-subfolder",
+      "about": "the active csolution lies below the workspace folder: its .cmsis/kb is asked about at the start under the solution's name and built beside it; a changed unit there is asked about again; the command builds it with the user's, each once",
       "events": [
         {
-          "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
+          "ev": "step",
+          "name": "start: the solution's units are asked about and built beside the csolution; the workspace folder has none"
         },
         {
           "ev": "registerCommand",
-          "id": "cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "subscribe",
@@ -18908,6 +19056,250 @@
         {
           "ev": "subscribe",
           "event": "fileSystemWatcher.onDidDelete:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "subscribe",
+          "event": "window.onDidChangeWindowState"
+        },
+        {
+          "ev": "createFileSystemWatcher",
+          "glob": "<w>/home/.cmsis/kb/**"
+        },
+        {
+          "ev": "subscribe",
+          "event": "fileSystemWatcher.onDidCreate:<w>/home/.cmsis/kb/**"
+        },
+        {
+          "ev": "subscribe",
+          "event": "fileSystemWatcher.onDidChange:<w>/home/.cmsis/kb/**"
+        },
+        {
+          "ev": "subscribe",
+          "event": "fileSystemWatcher.onDidDelete:<w>/home/.cmsis/kb/**"
+        },
+        {
+          "ev": "subscribe",
+          "event": "window.onDidChangeWindowState"
+        },
+        {
+          "ev": "globalState",
+          "key": "cmsis-developer-assistant.userKnowledge.asked",
+          "value": "missing|<newest>"
+        },
+        {
+          "ev": "info",
+          "message": "CMSIS Developer Assistant: your knowledge units in <w>/home/.cmsis/kb have no index. Build the index so that the knowledge tools find them in every workspace?",
+          "items": [
+            "Build Index",
+            "Not Now"
+          ],
+          "answer": "<dismissed>"
+        },
+        {
+          "ev": "globalState",
+          "key": "cmsis-developer-assistant.userKnowledge.asked",
+          "value": "missing|<newest>"
+        },
+        {
+          "ev": "info",
+          "message": "CMSIS Developer Assistant: solution Blinky has knowledge units in .cmsis/kb but no index. Build the index so that the knowledge tools find them?",
+          "items": [
+            "Build Index",
+            "Not Now"
+          ],
+          "answer": "Build Index"
+        },
+        {
+          "ev": "rename",
+          "from": "<w>/ws/app/.cmsis/.knowledge.db.tmp-<pid>",
+          "to": "<w>/ws/app/.cmsis/knowledge.db"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/ws/app/.cmsis/.knowledge.db.tmp-<pid>"
+        },
+        {
+          "ev": "createDiagnosticCollection",
+          "name": "cmsis-knowledge"
+        },
+        {
+          "ev": "info",
+          "message": "CMSIS Developer Assistant: built the knowledge index of solution Blinky: 1 unit."
+        },
+        {
+          "ev": "step",
+          "name": "a unit of the solution changes: asked again about the solution, Not Now"
+        },
+        {
+          "ev": "write",
+          "path": "<w>/ws/app/.cmsis/kb/concept-s.md",
+          "atomic": false
+        },
+        {
+          "ev": "info",
+          "message": "CMSIS Developer Assistant: the knowledge index of solution Blinky is older than its units in .cmsis/kb. Build it again?",
+          "items": [
+            "Build Index",
+            "Not Now"
+          ],
+          "answer": "Not Now"
+        },
+        {
+          "ev": "step",
+          "name": "the command: the user's index and the solution's, each once"
+        },
+        {
+          "ev": "step",
+          "name": "command cmsis-developer-assistant.buildLocalKnowledgeIndexes"
+        },
+        {
+          "ev": "rename",
+          "from": "<w>/home/.cmsis/.knowledge.db.tmp-<pid>",
+          "to": "<w>/home/.cmsis/knowledge.db"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/home/.cmsis/.knowledge.db.tmp-<pid>"
+        },
+        {
+          "ev": "globalState",
+          "key": "cmsis-developer-assistant.userKnowledge.asked",
+          "value": "<undefined>"
+        },
+        {
+          "ev": "info",
+          "message": "CMSIS Developer Assistant: built the index of your knowledge units in <w>/home/.cmsis/kb: 1 unit."
+        },
+        {
+          "ev": "rename",
+          "from": "<w>/ws/app/.cmsis/.knowledge.db.tmp-<pid>",
+          "to": "<w>/ws/app/.cmsis/knowledge.db"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/ws/app/.cmsis/.knowledge.db.tmp-<pid>"
+        },
+        {
+          "ev": "info",
+          "message": "CMSIS Developer Assistant: built the knowledge index of solution Blinky: 1 unit."
+        },
+        {
+          "ev": "step",
+          "name": "no units anywhere: the command says where they go"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/ws/app/.cmsis/kb/concept-s.md"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/ws/app/.cmsis/kb"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/ws/app/.cmsis/kb"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/home/.cmsis/kb/concept-mine.md"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/home/.cmsis/kb"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/home/.cmsis/kb"
+        },
+        {
+          "ev": "step",
+          "name": "command cmsis-developer-assistant.buildLocalKnowledgeIndexes"
+        },
+        {
+          "ev": "info",
+          "message": "CMSIS Developer Assistant: there are no knowledge units to build. Put a solution's units in .cmsis/kb beside its *.csolution.yml, or your own in <w>/home/.cmsis/kb for every workspace, as Markdown files, one per unit, and run the command again."
+        },
+        {
+          "ev": "diagnostics.dispose",
+          "name": "cmsis-knowledge"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/ws/app/.cmsis/knowledge.db"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/ws/app/.cmsis/knowledge.db"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/home/.cmsis/knowledge.db"
+        },
+        {
+          "ev": "remove",
+          "path": "<w>/home/.cmsis/knowledge.db"
+        }
+      ],
+      "result": {
+        "afterStart": {
+          "solutionIndex": [
+            "concept-s"
+          ],
+          "rootIndex": false
+        },
+        "afterCommand": {
+          "solution": [
+            "concept-s"
+          ],
+          "user": [
+            "concept-mine"
+          ]
+        }
+      },
+      "globalState": {},
+      "files": {
+        "ws/app/Blinky.csolution.yml": "<unchanged seed>"
+      },
+      "emptyDirs": [
+        "home/.cmsis",
+        "ws/app/.cmsis"
+      ],
+      "removedSeeds": [
+        "home/.cmsis/kb/concept-mine.md",
+        "ws/app/.cmsis/kb/concept-s.md"
+      ]
+    },
+    {
+      "id": "knowledge/home-folder-as-workspace-folder",
+      "about": "the home folder opened as a workspace folder is the user's: asked in the words for the user's units, one folder for the command, built once",
+      "events": [
+        {
+          "ev": "registerCommand",
+          "id": "cmsis-developer-assistant.buildLocalKnowledgeIndexes"
+        },
+        {
+          "ev": "subscribe",
+          "event": "workspace.onDidChangeWorkspaceFolders"
+        },
+        {
+          "ev": "createFileSystemWatcher",
+          "glob": "**/.cmsis/kb/**"
+        },
+        {
+          "ev": "subscribe",
+          "event": "fileSystemWatcher.onDidCreate:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "subscribe",
+          "event": "fileSystemWatcher.onDidChange:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "subscribe",
+          "event": "fileSystemWatcher.onDidDelete:**/.cmsis/kb/**"
+        },
+        {
+          "ev": "subscribe",
+          "event": "window.onDidChangeWindowState"
         },
         {
           "ev": "createFileSystemWatcher",
@@ -18967,37 +19359,11 @@
         },
         {
           "ev": "step",
-          "name": "the workspace command: the same folder"
+          "name": "the command: the one folder, built once"
         },
         {
           "ev": "step",
-          "name": "command cmsis-developer-assistant.buildWorkspaceKnowledgeIndex"
-        },
-        {
-          "ev": "rename",
-          "from": "<w>/home/.cmsis/.knowledge.db.tmp-<pid>",
-          "to": "<w>/home/.cmsis/knowledge.db"
-        },
-        {
-          "ev": "remove",
-          "path": "<w>/home/.cmsis/.knowledge.db.tmp-<pid>"
-        },
-        {
-          "ev": "globalState",
-          "key": "cmsis-developer-assistant.userKnowledge.asked",
-          "value": "<undefined>"
-        },
-        {
-          "ev": "info",
-          "message": "CMSIS Developer Assistant: built the index of your knowledge units in <w>/home/.cmsis/kb: 1 unit."
-        },
-        {
-          "ev": "step",
-          "name": "the user command: the same folder"
-        },
-        {
-          "ev": "step",
-          "name": "command cmsis-developer-assistant.buildUserKnowledgeIndex"
+          "name": "command cmsis-developer-assistant.buildLocalKnowledgeIndexes"
         },
         {
           "ev": "rename",

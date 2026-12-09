@@ -198,7 +198,7 @@ the toolchains and the environment are one window's, so they take the ladder
 and its refusal (`describesWindow()`, `resolveForWindowQuery()`), whose ways
 to choose program no board: a pin, or `cmsis_action status` with `window`.
 `serial_list_ports` goes the same way: the serial ports belong to the
-machine, and every window lists the same ones. Since 2.9.6 its last line is
+machine, and every window lists the same ones. Since 2.10.0 its last line is
 the state of the port the answering window owns, and the call restarts that
 port's idle time: for a session with a target that is the target's window,
 whose port is the session's only if the session opened it there; on a tie it is the router's own

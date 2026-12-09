@@ -140,7 +140,7 @@ export interface SearchHit {
     type: string;
     title: string;
     summary: string;
-    /** `draft` or `reviewed`. */
+    /** `draft`, `reviewed` or, in a workspace's or the user's units, `user`. */
     status: string;
     score: number;
     /** The query holds this unit's error message. */

@@ -275,6 +275,11 @@ export function makeKnowledgeHost(docs: PackDocsHost, build: BuildInfoHost, bund
         userFolder: () => os.homedir(),
         projectFacts: () => projectFacts(docs, build),
         packFolders: async () => (await namedPackFolders(docs)).map(({ pack, dir }) => ({ pack: formatPackId(pack), dir })),
+        // csolution keeps `.cmsis/` beside the active csolution, which may lie in a subfolder.
+        solutionFiles: async () => {
+            const file = (await activeSolutionAnswer())?.file;
+            return file ? [file] : [];
+        },
         log: logger,
     };
 }

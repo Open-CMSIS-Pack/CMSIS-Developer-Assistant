@@ -25,7 +25,7 @@ The issue's inventory is accurate for 2.3.10:
 Three more facts:
 
 - The router never learns that an MCP session ended unless the client sends `DELETE`. Even then it does not tell the worker windows, and sessions without `DELETE` never expire.
-- The Serial Monitor bridge error text sends agents to a tool that does not exist, `serial_read_owned` (`serialMonitorBridge.ts:165`; the module was removed in 2.9.6 with the monitor subscription).
+- The Serial Monitor bridge error text sends agents to a tool that does not exist, `serial_read_owned` (`serialMonitorBridge.ts:165`; the module was removed in 2.10.0 with the monitor subscription).
 - The singleton has no port factory, which is why the existing test injects a fake port by hand.
 
 ## Current state (2.3.10)

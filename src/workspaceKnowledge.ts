@@ -15,12 +15,16 @@
  */
 
 /**
- * The knowledge of a workspace folder in the window: a folder with
- * `.cmsis/kb/` whose `.cmsis/knowledge.db` is missing or older than its
- * units gets a notification that offers to build the index, and the command
- * *Build Workspace Knowledge Index* builds it on demand
- * (`core/knowledge/indexer.ts`). Checked at activation, when a folder is
- * added, and a moment after a unit changes. One question per folder and
+ * The local knowledge in the window: a folder with `.cmsis/kb/` whose
+ * `.cmsis/knowledge.db` is missing or older than its units gets a
+ * notification that offers to build the index, and the command *Build Local
+ * Knowledge Indexes* builds every such index on demand
+ * (`core/knowledge/indexer.ts`). The folders are the solution's, where
+ * csolution keeps its `.cmsis/` folder: beside the `*.csolution.yml` that
+ * CMSIS Solution has active, which may lie in a subfolder, and at the root of
+ * each workspace folder; and the user's home folder (below). Checked at
+ * activation, when a folder is added, when the window gets the focus, and a
+ * moment after a unit changes. One question per folder and
  * state: *Not Now*, or a build that failed, is not asked again until a unit
  * changes, and a folder has at most one question open: changes made while it
  * is open count as answered by it. The findings of a build go to the
@@ -28,8 +32,8 @@
  *
  * The user's own units, `.cmsis/kb/` of the home folder, are built the same
  * way into `~/.cmsis/knowledge.db`, the index every window reads whatever
- * its workspace: the command *Build User Knowledge Index* does it, and the
- * same question offers it. Every window sees those units, so the question
+ * its workspace: the same command builds it, and the same question offers
+ * it. Every window sees those units, so the question
  * is one for all of them: the window that has the focus asks, a window
  * without it looks again when it gets the focus, and the state asked about
  * is kept in `globalState`, where the other windows and the next start of
@@ -54,8 +58,7 @@ import type { BuildIndexResult, IndexDiagnostic, IndexState } from './core/knowl
 import type { KnowledgeHandler } from './knowledgeHandler';
 
 const PRODUCT = 'CMSIS Developer Assistant';
-const COMMAND = 'cmsis-developer-assistant.buildWorkspaceKnowledgeIndex';
-const USER_COMMAND = 'cmsis-developer-assistant.buildUserKnowledgeIndex';
+const COMMAND = 'cmsis-developer-assistant.buildLocalKnowledgeIndexes';
 const BUILD = 'Build Index';
 const NOT_NOW = 'Not Now';
 const SHOW_PROBLEMS = 'Show Problems';
@@ -66,9 +69,9 @@ const USER_ASKED_KEY = 'cmsis-developer-assistant.userKnowledge.asked';
 
 /** A folder whose knowledge units this window builds into an index. */
 export interface KnowledgeFolder {
-    /** The folder that holds `.cmsis`: a workspace folder, or the user's home folder. */
+    /** The folder that holds `.cmsis`: a workspace folder, the folder of a solution, or the user's home folder. */
     root: string;
-    /** The name of the workspace folder; for the home folder a name for the log. */
+    /** The name of the workspace folder, `solution <name>` for a solution's folder below it; for the home folder a name for the log. */
     name: string;
     /** The user's own units: their index is read in every window, whatever its workspace. */
     user: boolean;
@@ -151,6 +154,23 @@ function sameFolder(one: string, other: string): boolean {
     return real(one) === real(other);
 }
 
+/** The folder that holds the `.cmsis/kb` a file lies in; undefined when it lies in none. */
+export function unitsRootOf(file: string, paths: typeof path.posix = path): string | undefined {
+    const marker = `${paths.sep}.cmsis${paths.sep}kb${paths.sep}`;
+    const at = `${file}${paths.sep}`.lastIndexOf(marker);
+    return at > 0 ? file.slice(0, at) : undefined;
+}
+
+/** `solution <name>` for a folder with one `*.csolution.yml`; undefined for none or several. */
+function solutionNameIn(dir: string): string | undefined {
+    try {
+        const solutions = fs.readdirSync(dir).filter((name) => /\.csolution\.ya?ml$/i.test(name));
+        return solutions.length === 1 ? `solution ${solutions[0].replace(/\.csolution\.ya?ml$/i, '')}` : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 /**
  * Whether `file` is the units folder `unitsDir` or lies in it, as the Problems view
  * names it: on Windows with the drive letter in lower case. `paths` is the
@@ -163,7 +183,7 @@ export function isUnitFileIn(unitsDir: string, file: string, paths: typeof path.
     return relative !== '..' && !relative.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relative);
 }
 
-/** Watches the workspace folders' knowledge units and builds their indexes, and the index of the user's own units. */
+/** Watches the knowledge units of the solution's folders and of the user, and builds their indexes. */
 export class WorkspaceKnowledge implements vscode.Disposable {
     private readonly disposables: vscode.Disposable[] = [];
     /** Made at the first build: activation under a minimal stub creates nothing it does not use. */
@@ -182,12 +202,15 @@ export class WorkspaceKnowledge implements vscode.Disposable {
     /**
      * @param home The user's home folder, whose `.cmsis/kb` holds the user's
      * own units; undefined leaves them alone.
+     * @param activeSolutions The `*.csolution.yml` CMSIS Solution has active;
+     * by default what the knowledge handler's host says.
      */
     constructor(
         private readonly knowledge: KnowledgeHandler | undefined,
         private readonly version: string,
         private readonly settleMs: number = SETTLE_MS,
         private readonly home: string | undefined = os.homedir(),
+        private readonly activeSolutions: () => Promise<readonly string[]> = async () => (await knowledge?.activeSolutionFiles()) ?? [],
     ) { }
 
     /**
@@ -199,8 +222,7 @@ export class WorkspaceKnowledge implements vscode.Disposable {
         context.subscriptions.push(this);
         this.shared = context.globalState;
         this.disposables.push(
-            vscode.commands.registerCommand(COMMAND, () => this.buildPicked()),
-            vscode.commands.registerCommand(USER_COMMAND, () => this.buildUser()),
+            vscode.commands.registerCommand(COMMAND, () => this.buildAll()),
         );
         if (!ask) {
             return;
@@ -213,9 +235,10 @@ export class WorkspaceKnowledge implements vscode.Disposable {
         );
         const watcher = vscode.workspace.createFileSystemWatcher(`**/${WORKSPACE_UNITS.split('\\').join('/')}/**`);
         const changed = (uri: vscode.Uri): void => {
-            const folder = vscode.workspace.getWorkspaceFolder(uri);
-            if (folder !== undefined) {
-                this.scheduleWorkspaceFolder(folder);
+            // The folder that holds this `.cmsis/kb`: a workspace folder, or a solution's folder below it.
+            const root = uri.scheme === 'file' ? unitsRootOf(uri.fsPath) : undefined;
+            if (root !== undefined && vscode.workspace.getWorkspaceFolder(uri) !== undefined) {
+                this.schedule(this.folderAt(root));
             }
         };
         watcher.onDidCreate(changed);
@@ -223,6 +246,16 @@ export class WorkspaceKnowledge implements vscode.Disposable {
         watcher.onDidDelete(changed);
         this.disposables.push(watcher);
         (vscode.workspace.workspaceFolders ?? []).forEach((folder) => this.scheduleWorkspaceFolder(folder, 0));
+        // The active solution's folder: CMSIS Solution may load it after this start, so again at each focus.
+        const solutionsAgain = (delay: number): void => {
+            void this.solutionFolders().then((folders) => folders.forEach((folder) => this.schedule(folder, delay)));
+        };
+        solutionsAgain(0);
+        this.disposables.push(vscode.window.onDidChangeWindowState((state) => {
+            if (state.focused) {
+                solutionsAgain(this.settleMs);
+            }
+        }));
 
         const user = this.userFolder();
         if (user !== undefined) {
@@ -252,6 +285,30 @@ export class WorkspaceKnowledge implements vscode.Disposable {
     /** The user's home folder as a folder with units; undefined without one. */
     private userFolder(): KnowledgeFolder | undefined {
         return this.home ? { root: this.home, name: 'the user', user: true } : undefined;
+    }
+
+    /**
+     * The folder `root` as a folder with units: the user's for the home
+     * folder, a workspace folder under its own name, any other folder (that
+     * of a solution) by the solution in it.
+     */
+    private folderAt(root: string): KnowledgeFolder {
+        const user = this.userFolder();
+        if (user !== undefined && sameFolder(root, user.root)) {
+            return user;
+        }
+        const workspace = (vscode.workspace.workspaceFolders ?? []).find((each) => each.uri.scheme === 'file' && sameFolder(each.uri.fsPath, root));
+        return { root, name: workspace?.name ?? solutionNameIn(root) ?? path.basename(root), user: false };
+    }
+
+    /** The folders of the active solutions; none when CMSIS Solution gives no answer. Never throws. */
+    private async solutionFolders(): Promise<KnowledgeFolder[]> {
+        try {
+            return (await this.activeSolutions()).map((file) => this.folderAt(path.dirname(file)));
+        } catch (caught) {
+            logger.debug(`knowledge: no active solution: ${caught instanceof Error ? caught.message : String(caught)}`);
+            return [];
+        }
     }
 
     /** A workspace folder on disk as a folder with units; the home folder opened as a workspace folder is the user's. */
@@ -356,9 +413,18 @@ export class WorkspaceKnowledge implements vscode.Disposable {
         return folders;
     }
 
-    /** The command: the folder with units, or the one the user picks. */
-    private async buildPicked(): Promise<void> {
-        const all = this.workspaceFolders();
+    /**
+     * The command: the index of every folder with units, one after the
+     * other: the user's, each workspace folder's, the active solution's.
+     */
+    private async buildAll(): Promise<void> {
+        const all: KnowledgeFolder[] = [];
+        const user = this.userFolder();
+        for (const folder of [...(user === undefined ? [] : [user]), ...this.workspaceFolders(), ...await this.solutionFolders()]) {
+            if (!all.some((have) => sameFolder(have.root, folder.root))) {
+                all.push(folder);
+            }
+        }
         const folders = all.filter((folder) => indexState(folder.root).kind !== 'none');
         if (folders.length === 0) {
             const before = all.filter((folder) => !folder.user && unitsFolderBefore(folder.root) !== undefined);
@@ -366,30 +432,14 @@ export class WorkspaceKnowledge implements vscode.Disposable {
                 before.forEach((folder) => void vscode.window.showWarningMessage(renameText(folder.name)));
                 return;
             }
-            void vscode.window.showInformationMessage(`${PRODUCT}: no workspace folder has knowledge units in ${WORKSPACE_UNITS}. Put the units there as Markdown files, one per unit, and run the command again.`);
+            const yours = user === undefined ? '' : `, or your own in ${workspaceUnitsDir(user.root)} for every workspace`;
+            void vscode.window.showInformationMessage(`${PRODUCT}: there are no knowledge units to build. Put a solution's units in ${WORKSPACE_UNITS} `
+                + `beside its *.csolution.yml${yours}, as Markdown files, one per unit, and run the command again.`);
             return;
         }
-        const folder = folders.length === 1 ? folders[0]
-            : (await vscode.window.showQuickPick(folders.map((each) => ({ label: each.user ? 'Your own units' : each.name, description: each.root, folder: each })),
-                { title: 'Build Workspace Knowledge Index' }))?.folder;
-        if (folder !== undefined) {
+        for (const folder of folders) {
             await this.build(folder);
         }
-    }
-
-    /** The command for the user's own units, whatever the workspace. */
-    private async buildUser(): Promise<void> {
-        const folder = this.userFolder();
-        if (folder === undefined) {
-            void vscode.window.showWarningMessage(`${PRODUCT}: this system names no home folder, so there is no place for your own knowledge units.`);
-            return;
-        }
-        if (indexState(folder.root).kind === 'none') {
-            void vscode.window.showInformationMessage(`${PRODUCT}: there are no knowledge units in ${workspaceUnitsDir(folder.root)}. `
-                + 'Put your own units there as Markdown files, one per unit, and run the command again: the knowledge tools then find them in every workspace.');
-            return;
-        }
-        await this.build(folder);
     }
 
     /**

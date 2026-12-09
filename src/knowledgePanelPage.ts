@@ -243,7 +243,7 @@ export const KNOWLEDGE_PANEL_SCRIPT = String.raw`
     if (u.domain) { meta.appendChild(el('span', '', u.domain)); }
     if (S.marks[u.id] === 'exact') { meta.appendChild(el('span', 'tag hit', 'exact message')); }
     if (S.marks[u.id] === 'unverified') { meta.appendChild(el('span', 'tag warn', 'applies: unverified')); }
-    if (u.status === 'reviewed') { meta.appendChild(el('span', 'tag ok', 'reviewed')); }
+    if (u.status === 'reviewed' || u.status === 'user') { meta.appendChild(el('span', 'tag ok', u.status)); }
     if (u.incomplete) { meta.appendChild(el('span', 'tag warn', 'no text yet')); }
     if (u.files) { meta.appendChild(el('span', '', u.files + (u.files === 1 ? ' file' : ' files'))); }
     row.appendChild(meta);
@@ -300,7 +300,7 @@ export const KNOWLEDGE_PANEL_SCRIPT = String.raw`
     var badges = $('dBadges');
     clear(badges);
     if (d.domain) { badges.appendChild(el('span', 'tag', d.domain)); }
-    if (d.status) { badges.appendChild(el('span', 'tag ' + (d.status === 'reviewed' ? 'ok' : ''), d.status)); }
+    if (d.status) { badges.appendChild(el('span', 'tag ' + (d.status === 'reviewed' || d.status === 'user' ? 'ok' : ''), d.status)); }
     if (d.incomplete) { badges.appendChild(el('span', 'tag warn', 'no cause or text yet')); }
     if (d.tokens) { badges.appendChild(el('span', 'muted', 'about ' + d.tokens + ' tokens')); }
     $('openSource').hidden = !d.sourcePath;
@@ -579,8 +579,9 @@ export const KNOWLEDGE_PANEL_SCRIPT = String.raw`
     clear(cards);
     var entityCount = o.entities.reduce(function (sum, e) { return sum + e.count; }, 0);
     var relationCount = o.relations.reduce(function (sum, e) { return sum + e.count; }, 0);
-    var reviewed = (o.byStatus.filter(function (s) { return s.name === 'reviewed'; })[0] || { count: 0 }).count;
-    [[o.units, 'knowledge units'], [reviewed, 'reviewed'], [o.incomplete, 'without text yet'], [entityCount, 'entities'], [relationCount, 'relations']]
+    var reviewed = o.byStatus.filter(function (s) { return s.name === 'reviewed' || s.name === 'user'; })
+      .reduce(function (sum, s) { return sum + s.count; }, 0);
+    [[o.units, 'knowledge units'], [reviewed, 'reviewed or written by a person'], [o.incomplete, 'without text yet'], [entityCount, 'entities'], [relationCount, 'relations']]
       .forEach(function (pair) {
         var card = el('div', 'card');
         card.appendChild(el('div', 'v', pair[0].toLocaleString()));

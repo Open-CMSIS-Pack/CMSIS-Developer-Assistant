@@ -39,7 +39,7 @@ export interface UnitRow {
     collection: string;
     title: string;
     summary: string;
-    /** `draft` or `reviewed`. */
+    /** `draft`, `reviewed` or, in a workspace's or the user's units, `user`. */
     status: string;
     /** The tool of a troubleshooting unit, and its message code. */
     tool?: string;

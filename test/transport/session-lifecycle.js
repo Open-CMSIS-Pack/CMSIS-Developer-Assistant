@@ -438,7 +438,7 @@ async function main() {
         });
         return parseSse(r.body)?.result ?? {};
     };
-    // A tool that 2.9.6 removed is a name the server does not know: the SDK answers, and says which name.
+    // A tool that 2.10.0 removed is a name the server does not know: the SDK answers, and says which name.
     const removed = await callTool('get_fault_info', {}, 29);
     const removedText = removed.content?.[0]?.text ?? '';
     check('a call of a removed tool is answered as a tool that does not exist, by name',

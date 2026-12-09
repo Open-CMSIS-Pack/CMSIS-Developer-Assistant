@@ -495,6 +495,23 @@ suite('Workspace knowledge indexer', () => {
         assert.ok(lines.includes(".cmsis/kb/concept-none.md:1: error: no frontmatter: a unit starts with a line '---', its YAML fields, and another '---'"), lines.join('\n'));
     });
 
+    test('status: draft, reviewed and user are units; any other value is an error that names the three', () => {
+        writeUnit(dir, 'concept-mine.md', unit('concept-mine').replace('status: draft', 'status: user'));
+        writeUnit(dir, 'concept-odd.md', unit('concept-odd').replace('status: draft', 'status: final'));
+        const lines = buildWorkspaceIndex(dir, { builderVersion: '0', write: false }).diagnostics.map((item) => diagnosticLine(dir, item));
+        assert.ok(!lines.some((line) => line.startsWith('.cmsis/kb/concept-mine.md')), lines.join('\n'));
+        assert.ok(lines.includes(".cmsis/kb/concept-odd.md:6: error: status 'final' is none of draft, reviewed, user"), lines.join('\n'));
+        fs.rmSync(path.join(workspaceUnitsDir(dir), 'concept-odd.md'));
+        const result = buildWorkspaceIndex(dir, { builderVersion: '0' });
+        assert.strictEqual(result.written, true);
+        const set = new KnowledgeSet(workspaceIndexes([dir]));
+        try {
+            assert.strictEqual(set.node('concept-mine')?.meta.status, 'user');
+        } finally {
+            set.close();
+        }
+    });
+
     test('frontmatter that refers to itself, or whose aliases grow it beyond any unit, is an error, and no index is written', () => {
         const first = buildWorkspaceIndex(dir, { builderVersion: '0' });
         const before = fs.readFileSync(first.out);

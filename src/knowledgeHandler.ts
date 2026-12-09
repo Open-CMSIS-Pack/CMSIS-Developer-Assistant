@@ -62,6 +62,12 @@ export interface KnowledgeHost {
      * folders); their `.knowledge/knowledge.db` is read like an installed pack's.
      */
     packFolders?(): Promise<readonly PackFolder[]>;
+    /**
+     * The `*.csolution.yml` the CMSIS Solution extension has active; the
+     * `.cmsis/knowledge.db` beside it is read like a workspace folder's,
+     * since csolution keeps `.cmsis/` there, not at the folder's root.
+     */
+    solutionFiles?(): Promise<readonly string[]>;
     /** The facts of the window's active target. */
     projectFacts(): Promise<ProjectFactsResult>;
     log: PackDocsLog;
@@ -402,6 +408,11 @@ export class KnowledgeHandler {
         }
     }
 
+    /** The `*.csolution.yml` the host has active (the builder offers the units beside it); none without an answer. Never throws. */
+    public activeSolutionFiles(): Promise<readonly string[]> {
+        return this.solutionFiles();
+    }
+
     /** Close the index file; the next call opens it again. */
     public dispose(): void {
         this.open?.index.close();
@@ -412,11 +423,21 @@ export class KnowledgeHandler {
 
     /**
      * The index of the setting with every index the installed packs, the
-     * user's home folder and the workspace carry, reopened when any file was
-     * rebuilt, added or removed.
+     * user's home folder, the workspace and the active solution carry,
+     * reopened when any file was rebuilt, added or removed.
      */
     private async index(): Promise<KnowledgeReader> {
-        return this.openSet(await this.host.packRoot(), await this.packFolders());
+        return this.openSet(await this.host.packRoot(), await this.packFolders(), await this.solutionFiles());
+    }
+
+    /** The host's active solution files; none when it has no answer. Never throws. */
+    private async solutionFiles(): Promise<readonly string[]> {
+        try {
+            return (await this.host.solutionFiles?.()) ?? [];
+        } catch (caught) {
+            this.host.log.debug(`knowledge: no solution files: ${caught instanceof Error ? caught.message : String(caught)}`);
+            return [];
+        }
     }
 
     /** The host's pack folders; none when it has no answer. Never throws. */
@@ -439,14 +460,14 @@ export class KnowledgeHandler {
         }
     }
 
-    /** The set for a pack root and the active target's pack folders, reused while no file changed. */
-    private openSet(packRoot: string | undefined, packFolders: readonly PackFolder[]): KnowledgeReader {
+    /** The set for a pack root, the active target's pack folders and solution, reused while no file changed. */
+    private openSet(packRoot: string | undefined, packFolders: readonly PackFolder[], solutionFiles: readonly string[]): KnowledgeReader {
         const file = this.host.indexPath();
         if (file === undefined) {
             throw new ToolError('TOOL_DISABLED', 'No knowledge index is set',
                 'Ask the user to set cmsis-developer-assistant.knowledge.indexPath to a knowledge.db.');
         }
-        const files = [{ label: 'base', file }, ...discoverIndexes(packRoot, this.host.workspaceFolders(), packFolders, this.userFolder())
+        const files = [{ label: 'base', file }, ...discoverIndexes(packRoot, this.host.workspaceFolders(), packFolders, this.userFolder(), solutionFiles)
             .filter((found) => !sameIndexFile(found.file, file))];
         const key = files.map(({ label, file: each }) => {
             try {
@@ -473,7 +494,7 @@ export class KnowledgeHandler {
         }
         const packRoot = await this.host.packRoot();
         const packFolders = await this.packFolders();
-        const node = this.openSet(packRoot, packFolders).node(wanted);
+        const node = this.openSet(packRoot, packFolders, await this.solutionFiles()).node(wanted);
         if (node === undefined) {
             // A Refusal only for a confirmed miss: when an index place could not be looked at, the unit may be there.
             const unread = this.unreadIndexPlace(packRoot, packFolders);

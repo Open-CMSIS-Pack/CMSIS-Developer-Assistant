@@ -142,7 +142,7 @@ suite('Documentation consistency across the guide, the live procedure and the no
     test('no tool reads the Serial Monitor\'s session, in the guide and the live procedure, and no document says one taps the monitor', () => {
         assert.ok(flat(sliceTopic(GUIDE, 'inspection')).includes('no tool reads that session: its API passes on no data'),
             'the guide says why the agent cannot read a port the Serial Monitor holds');
-        assert.ok(!/serial_(un)?subscribe_monitor|serial_open_monitor/.test(GUIDE), 'the guide still names a Serial Monitor tool that 2.9.6 removed');
+        assert.ok(!/serial_(un)?subscribe_monitor|serial_open_monitor/.test(GUIDE), 'the guide still names a Serial Monitor tool that 2.10.0 removed');
         // An index built before the tools were removed says that a subscription depends on the monitor's API; a later one names none of them.
         assert.ok(flat(live).includes('capability-dependent: API version 0 has none') || !/serial_(un)?subscribe_monitor/.test(live),
             'the live procedure neither explains the refused subscription nor has dropped the tool');

@@ -144,7 +144,7 @@ These are defects in 2.3.10 that no board issue names. Some are fixed inside a p
 | Registry directory and files are world-readable on this Mac too (`TMPDIR` folder 0755, files 0644) | `workspaceRegistry.ts`, `atomicFile.ts` | #19 |
 | `npm run skills:sync -- --update` fails: upstream cmsis-skills added the `ethos-u` category, which `SkillCategory` rejects | [sync-skills.ts:163-166](../../scripts/sync-skills.ts#L163-L166) | none, small fix; prerequisite for #44 and #51 |
 | `read_cycle_counter` is annotated `readOnlyHint: true` but writes DEMCR and DWT_CTRL | [debugMCPServer.ts:631](../../src/debugMCPServer.ts#L631) | #51 (hook H5) |
-| The Serial Monitor bridge tells agents to use `serial_read_owned`, which does not exist | `serialMonitorBridge.ts:165` | none; the module was removed in 2.9.6 with the monitor subscription |
+| The Serial Monitor bridge tells agents to use `serial_read_owned`, which does not exist | `serialMonitorBridge.ts:165` | none; the module was removed in 2.10.0 with the monitor subscription |
 | The Pack Docs panel runs any command id its webview posts. The panel is CSP-protected, so the risk is low, but the ids should be allowlisted | `packDocsPanel.ts:247-251` | none, small fix |
 | `armDocs.ts` points to `test/transport/arm-catalogue-check.js`, which does not exist | [armDocs.ts:117-123](../../src/core/packDocs/armDocs.ts#L117-L123) | none |
 | The `ensureStoppedSession` hints say "start_debugging" for CMSIS projects and never name `pause_execution` | [debuggingHandler.ts:378-384](../../src/debuggingHandler.ts#L378-L384) | #20 |

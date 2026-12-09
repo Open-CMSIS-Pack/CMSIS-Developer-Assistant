@@ -29,7 +29,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { componentsOf, packsOf } from '../core/knowledge/projectFacts';
 import { appliesIn, contextEntities, inScope, isIncomplete, knownMessages, messageLines, ProjectFacts, searchKnowledge, sectionOf, unitsNamed } from '../core/knowledge/search';
 import { detailOf, graphAround, overviewOf, renderMarkdown, TYPE_ORDER, unitRows } from '../core/knowledge/browse';
-import { discoverIndexes, installedPackIndexes, localRepositoryIndexes, sameIndexFile, userIndexes, workspaceIndexes } from '../core/knowledge/packIndexes';
+import { discoverIndexes, installedPackIndexes, localRepositoryIndexes, sameIndexFile, solutionIndexes, userIndexes, workspaceIndexes } from '../core/knowledge/packIndexes';
 import { interleaveByRank, KnowledgeIndex, KnowledgeSet, packScopeOf, READ_RELATIONS, readRank, safeSymptomPattern } from '../core/knowledge/store';
 import type { KnowledgeNode } from '../core/knowledge/store';
 import { isKnowledgeOp, isKnownOp, isPackDocsDocOp, isPackDocsOp, KNOWLEDGE_OPS } from '../core/opTable';
@@ -901,6 +901,21 @@ suite('knowledge tools', () => {
             assert.deepStrictEqual(discoverIndexes(path.join(dir, 'absent'), []), []);
         });
 
+        test('the .cmsis folder of the active solution is read, as csolution keeps it beside the csolution file', () => {
+            const app = path.join(dir, 'ws', 'apps', 'blinky');
+            fs.mkdirSync(path.join(app, '.cmsis'), { recursive: true });
+            const appFile = path.join(app, '.cmsis', 'knowledge.db');
+            writePackIndex(appFile);
+            const solution = path.join(app, 'Blinky.csolution.yml');
+            assert.deepStrictEqual(solutionIndexes([solution]), [{ label: 'solution:Blinky', file: appFile }]);
+            assert.deepStrictEqual(solutionIndexes([path.join(dir, 'nowhere', 'X.csolution.yml')]), []);
+            assert.deepStrictEqual(discoverIndexes(undefined, [path.join(dir, 'ws')], [], undefined, [solution]),
+                [{ label: 'workspace', file: wsFile }, { label: 'solution:Blinky', file: appFile }]);
+            // A solution at the root of the folder: one file, the folder's label.
+            assert.deepStrictEqual(discoverIndexes(undefined, [path.join(dir, 'ws')], [], undefined, [path.join(dir, 'ws', 'Root.csolution.yml')]),
+                [{ label: 'workspace', file: wsFile }]);
+        });
+
         test('ranked lists are merged by rank, the base first within a rank', () => {
             assert.deepStrictEqual(interleaveByRank([['a', 'b', 'c'], ['x', 'b', 'y', 'z']], 10), ['a', 'x', 'b', 'c', 'y', 'z']);
             assert.deepStrictEqual(interleaveByRank([['a', 'b'], ['x']], 2), ['a', 'x']);
@@ -1153,6 +1168,27 @@ suite('knowledge tools', () => {
             const gone = path.join(dir, 'no-such-index.db');
             assert.strictEqual(sameIndexFile(gone, gone), true);
             assert.strictEqual(sameIndexFile(gone, `${dir}/./no-such-index.db`), false);
+        });
+
+        test('the index beside the active csolution in a subfolder is searched and read; a failing or absent answer costs nothing', async () => {
+            const app = path.join(dir, 'ws2', 'apps', 'blinky');
+            fs.mkdirSync(path.join(app, '.cmsis'), { recursive: true });
+            fs.copyFileSync(packFile, path.join(app, '.cmsis', 'knowledge.db'));
+            const hostWith = (solutionFiles?: () => Promise<string[]>): KnowledgeHandler => new KnowledgeHandler({
+                indexPath: () => file, includeIncomplete: () => false, packRoot: async () => undefined,
+                workspaceFolders: () => [path.join(dir, 'ws2')], projectFacts: async () => ({ note: 'no folder is open' }), solutionFiles, log: silentLog,
+            }, { timeoutMs: 5_000 });
+            let live = hostWith(async () => [path.join(app, 'Blinky.csolution.yml')]);
+            assert.match(textOf(await live.handleKnowledgeSearch({ query: 'image not signed' })), /Indexes: base and solution:Blinky \(2 units\)\./);
+            assert.match(textOf(await live.handleKnowledgeGet({ id: 'ts-pack-boot' })), / · from solution:Blinky\n/);
+            live.dispose();
+            for (const none of [undefined, async (): Promise<string[]> => [], async (): Promise<string[]> => {
+                throw new Error('no answer');
+            }]) {
+                live = hostWith(none);
+                assert.doesNotMatch(textOf(await live.handleKnowledgeSearch({ query: 'image not signed' })), /solution:Blinky/);
+                live.dispose();
+            }
         });
 
         test('the index of the active target\'s pack in a folder outside the pack root is read, labelled like a local pack', async () => {

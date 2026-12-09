@@ -43,7 +43,12 @@ active target, which reach a pack a csolution names with `path:` outside
 the pack root (`KnowledgeHost.packFolders`, filled by `namedPackFolders` in
 `src/core/packDocs/targetDocs.ts`); the user's own index,
 `~/.cmsis/knowledge.db` (`KnowledgeHost.userFolder`), which every window
-reads whatever its workspace; each workspace folder's `.cmsis/knowledge.db`.
+reads whatever its workspace; each workspace folder's `.cmsis/knowledge.db`;
+the `.cmsis/knowledge.db` beside the active `*.csolution.yml`
+(`KnowledgeHost.solutionFiles`, from `getSolutionFile` of CMSIS Solution's
+API; `solutionIndexes`), since csolution keeps its `.cmsis/` folder there,
+which may lie deeper than the workspace folder. A solution at the root of
+its folder keeps the folder's label.
 An id is looked up in that order, so the index asked first answers for an id
 that two of them have. A file found twice is opened once.
 
@@ -55,7 +60,7 @@ knowledge tools already read for a workspace. The extension builds it, so
 that a project needs no Python tool.
 
 - **One format, two builders.** `src/core/knowledge/indexer.ts` writes what
-  `cmsis-knowledge build --workspace` (cmsis-developer-assistant-tools 0.2.1,
+  `cmsis-knowledge build --workspace` (cmsis-developer-assistant-tools 0.2.2,
   format 2, schema 1) writes: the same tables and rows for the units both
   accept. The fixture `src/test/fixtures/knowledge/workspace` carries an index
   the Python tool built, and a test compares the rows of both. The checks
@@ -85,8 +90,12 @@ that a project needs no Python tool.
   `.cmsis/kb`, so a deleted unit counts). A missing or stale index gets one
   notification that offers the build; *Not Now* and a failed build are not
   asked again in this window until a unit changes. The findings go to the Problems view by
-  unit file and line. The command **Build Workspace Knowledge Index** builds
-  on demand. A build ends when the index is written: the notification of its
+  unit file and line. The command **Build Local Knowledge Indexes** builds
+  every folder with units on demand: the user's, each workspace folder's and
+  the folder of the active `*.csolution.yml`, where csolution keeps its
+  `.cmsis/` (`solutionFolders`, from `KnowledgeHandler.activeSolutionFiles`);
+  a change under any `.cmsis/kb` of the workspace is asked about for the
+  folder that holds it (`unitsRootOf`), named by its solution. A build ends when the index is written: the notification of its
   result is shown and not waited for, because VS Code settles a notification
   only when somebody closes it (issue #163). When a workspace folder's
   `.cmsis` is a link whose real place lies outside the folder, the index is
@@ -103,8 +112,8 @@ that a project needs no Python tool.
 - **The user's own units.** `.cmsis/kb` of the home folder is built by the
   same builder into `~/.cmsis/knowledge.db`, beside the user's documents
   (`~/.cmsis/docs.yml`): the same format (`info.scope` stays `workspace`),
-  nothing scoped. The command **Build User Knowledge Index** builds it, and
-  the question of a workspace folder offers it. Every window sees those
+  nothing scoped. The same command builds it, and a question of its own
+  offers it. Every window sees those
   units, so the question is one for all of them: the window that has the
   focus asks, one without it looks again when it gets the focus, and the
   state asked about is kept in `globalState` (`USER_ASKED_KEY`), where the
@@ -280,7 +289,7 @@ nothing. The browser and the tools both use the mandatory knowledge index.
 | `src/core/knowledge/symptomPattern.ts` | The restricted symptom grammar and bounded, non-backtracking matcher |
 | `src/core/knowledge/packIndexes.ts` | Where the indexes of packs, the user and the workspace are found (`PACK_INDEX`, `WORKSPACE_INDEX`, `userIndexes`), the folders of the active target's packs included (`packFolderIndexes`) |
 | `src/core/knowledge/indexer.ts` | The index builder of a workspace folder and of the home folder: `buildWorkspaceIndex`, `indexState`, the unit checks, `rewriteIndex` |
-| `src/workspaceKnowledge.ts` | When to ask for a build, the two commands, the Problems view |
+| `src/workspaceKnowledge.ts` | When to ask for a build, the command Build Local Knowledge Indexes, the Problems view |
 | `src/core/knowledge/search.ts` | `searchKnowledge`, `contextEntities`, `inScope`, `appliesIn`, `isIncomplete`, `knownMessages` |
 | `src/core/knowledge/projectFacts.ts` | The facts of the active target |
 | `src/knowledgeHandler.ts` | `handleKnowledgeSearch`, `handleKnowledgeGet`, `handleKnowledgeExpand`, the reply texts |

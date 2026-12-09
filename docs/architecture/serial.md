@@ -19,7 +19,7 @@ its own serial state.
   `serial_capture` is the one-call read; `serial_open`, `serial_read`,
   `serial_write` and `serial_close` are the held port. A separate status
   tool, a tool that only emptied the buffer (a `serial_read` empties it) and
-  a tool that focused the Serial Monitor panel were removed in 2.9.6.
+  a tool that focused the Serial Monitor panel were removed in 2.10.0.
 - **One owned port per window.** Several ports would need an owner per port
   and a `path` on every serial tool. A second `serial_open` while a port is
   held is `PORT_HELD`.
@@ -95,7 +95,7 @@ prints. The Serial Monitor's API does not allow it:
   no event for the bytes the monitor receives, so no other extension can read
   the user's session. The guide and the `PORT_HELD` hint tell the agent to
   ask the user to stop monitoring the port instead.
-- **The bridge was removed in 2.9.6.** Until then a module
+- **The bridge was removed in 2.10.0.** Until then a module
   (`src/core/serialMonitorBridge.ts`) asked for that API, looked for a data
   event on it and buffered what it would deliver, behind the tools
   `serial_subscribe_monitor` and `serial_unsubscribe_monitor` and the

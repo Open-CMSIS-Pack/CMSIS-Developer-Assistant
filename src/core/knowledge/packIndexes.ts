@@ -20,8 +20,10 @@
  * ships its knowledge in the folder `.knowledge` next to its PDSC: the units
  * as Markdown in `.knowledge/units/` and the index `.knowledge/knowledge.db`,
  * built by `cmsis-knowledge` (cmsis-developer-assistant-tools). A project
- * keeps its own index as `.cmsis/knowledge.db` of a workspace folder, and a
- * user theirs as `~/.cmsis/knowledge.db`, which every window reads. All of
+ * keeps its own index as `.cmsis/knowledge.db` of a workspace folder and,
+ * as csolution keeps its `.cmsis/` folder, of the folder of the active
+ * `*.csolution.yml`, which may lie deeper; a user keeps theirs as
+ * `~/.cmsis/knowledge.db`, which every window reads. All of
  * them are opened whatever the active target; the units of a pack are scoped
  * to it (`scoped_to`), so a search offers them only to a project that uses
  * the pack.
@@ -45,7 +47,7 @@ export const WORKSPACE_INDEX = path.join('.cmsis', 'knowledge.db');
 export const USER_LABEL = 'user';
 
 export interface FoundIndex {
-    /** `Vendor::Pack@version` for a pack, `user` for the user's own, `workspace` or `workspace:<name>` for a folder. */
+    /** `Vendor::Pack@version` for a pack, `user` for the user's own, `workspace` or `workspace:<name>` for a folder, `solution:<name>` for a solution's folder. */
     label: string;
     file: string;
 }
@@ -160,6 +162,22 @@ export function workspaceIndexes(folders: readonly string[]): FoundIndex[] {
     return found;
 }
 
+/**
+ * The index in the `.cmsis/` folder of a solution: csolution creates that
+ * folder beside the `*.csolution.yml` (the `*.dbgconf` of each target lie
+ * there), not at the root of the workspace folder. Takes the solution files.
+ */
+export function solutionIndexes(solutionFiles: readonly string[]): FoundIndex[] {
+    const found: FoundIndex[] = [];
+    for (const solution of solutionFiles) {
+        const file = indexIn(path.dirname(solution), WORKSPACE_INDEX);
+        if (file !== undefined) {
+            found.push({ label: `solution:${path.basename(solution).replace(/\.csolution\.ya?ml$/i, '')}`, file });
+        }
+    }
+    return found;
+}
+
 /** One key for every spelling of a file: the pack root and the CMSIS Solution extension may name it through different links. */
 function sameFileKey(file: string): string {
     try {
@@ -190,12 +208,14 @@ export function sameIndexFile(a: string, b: string): boolean {
 
 /**
  * Every index besides the base one, without a file twice: the packs first,
- * then the user's own (`home`), then the workspace's. A pack folder that
- * lies in the pack root keeps the label of the installed pack, and a
- * workspace folder that is the home folder is the user's.
+ * then the user's own (`home`), then the workspace's, then the active
+ * solution's. A pack folder that lies in the pack root keeps the label of
+ * the installed pack, a workspace folder that is the home folder is the
+ * user's, and a solution at the root of a workspace folder is that folder's.
  */
 export function discoverIndexes(
     packRoot: string | undefined, folders: readonly string[], packFolders: readonly PackFolder[] = [], home?: string,
+    solutionFiles: readonly string[] = [],
 ): FoundIndex[] {
     const all = [
         ...(packRoot ? installedPackIndexes(packRoot) : []),
@@ -203,6 +223,7 @@ export function discoverIndexes(
         ...packFolderIndexes(packFolders),
         ...userIndexes(home),
         ...workspaceIndexes(folders),
+        ...solutionIndexes(solutionFiles),
     ];
     const seen = new Set<string>();
     return all.filter((entry) => {

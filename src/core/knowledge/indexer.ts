@@ -25,7 +25,7 @@
  * that one is told to rename it, nothing is read from it.
  *
  * It writes the format of `cmsis-knowledge build --workspace`
- * (cmsis-developer-assistant-tools 0.2.1, format 2, schema 1): the same
+ * (cmsis-developer-assistant-tools 0.2.2, format 2, schema 1): the same
  * tables and rows for the units both builders accept;
  * `src/test/knowledgeIndexer.test.ts` compares the rows with an index the
  * Python tool built. The checks follow the tool's, with two differences: a
@@ -55,7 +55,7 @@ import { compileSymptomPattern } from './symptomPattern';
 
 /** Major version of the index layout (`info.schema_version`); the reader refuses another. */
 export const INDEX_SCHEMA_VERSION = 1;
-/** Version of the unit format (`info.format_version`), as in cmsis-knowledge 0.2.1. */
+/** Version of the unit format (`info.format_version`), as in cmsis-knowledge 0.2.2. */
 export const INDEX_FORMAT_VERSION = 2;
 /** The units of a workspace folder, relative to it. */
 export const WORKSPACE_UNITS = path.join('.cmsis', 'kb');
@@ -63,7 +63,8 @@ export const WORKSPACE_UNITS = path.join('.cmsis', 'kb');
 export const WORKSPACE_UNITS_BEFORE = path.join('.cmsis', 'units');
 
 const KNOWLEDGE_TYPES = ['concept', 'procedure', 'rule', 'pattern', 'troubleshooting'];
-const STATUSES = ['draft', 'reviewed'];
+/** `draft`: not yet read by a person; `reviewed`: read by one; `user`: written by a person (an agent never sets it). */
+const STATUSES = ['draft', 'reviewed', 'user'];
 const RELATIONS = ['requires', 'refines', 'conflicts_with', 'supersedes', 'constrains', 'produces', 'consumes', 'references', 'runs'];
 const RUNS_RELATION = 'runs';
 const APPLIES_KEYS = ['device', 'family', 'board', 'part', 'core', 'component', 'api', 'pack', 'toolchain', 'compiler', 'tool'];

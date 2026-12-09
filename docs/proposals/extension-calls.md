@@ -288,7 +288,7 @@ extension and check that it is neither asked nor activated.
 
 ### Serial Monitor exports and UI commands
 
-> **Since 2.9.6 there is no bridge.** `serial_subscribe_monitor` and
+> **Since 2.10.0 there is no bridge.** `serial_subscribe_monitor` and
 > `serial_unsubscribe_monitor` were removed with the module
 > `src/core/serialMonitorBridge.ts`, because version 0 of the Serial Monitor's
 > API has no data event. The paragraphs about the bridge are the 2.7.0 state

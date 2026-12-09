@@ -87,8 +87,7 @@ Everything the agent does goes through the MCP tools below; the commands are for
 | **Index Target Documentation** | Extracts and indexes every PDF of the current target now, with a progress notification, so the agent's first search is instant instead of paying for extraction. |
 | **Import Document for Current Target** | Adds a document the packs do not ship — a sensor or ADC datasheet, an NDA reference manual, a board schematic: a file or a URL, for the device, the board, a core, a pack, a vendor or every target, for you or, when it is a URL or a file inside the project, for the project (then listed in the project's `.cmsis/docs.yml`, shared with everyone who has the project). A PDF file is indexed at once (a Markdown or text file is listed but not indexed); a URL stays a reference until you choose **Download** in **Target Documents** or the agent calls `fetch_doc`. Where CMSIS Solution has **Add Document**, you can also add it in the CMSIS view. |
 | **Open Pack Docs Panel** | A panel showing the resolved target and its documents with their index state, the SVD peripherals with register bit fields, the page store — with two housekeeping actions, each behind a confirmation: _clear extracted text_ (drops every document's extracted pages and search index, re-extracted on next use; downloads stay) and _delete old downloads_ (shown only while the extension's own store still holds fetch records of what `fetch_doc` of an earlier version downloaded; removes them with their PDFs and extracted text) — and a runner that executes the documentation tools in place — for checking what the agent will see. |
-| **Build Workspace Knowledge Index** | Checks the knowledge units of a workspace folder (`.cmsis/kb/**/*.md`) and writes their index, `.cmsis/knowledge.db`. When the index is missing or older than the units, the extension offers this in a notification. Errors and warnings go to the Problems view; an index with errors is not written. See [Knowledge](#knowledge-always-on). |
-| **Build User Knowledge Index** | Checks your own knowledge units (`.cmsis/kb/**/*.md` of your home folder) and writes their index, `~/.cmsis/knowledge.db`, which the knowledge tools read in every window, with or without a workspace. When the index is missing or older than the units, the extension offers this in a notification, in the window you are working in. Errors and warnings go to the Problems view; an index with errors is not written. See [Knowledge](#knowledge-always-on). |
+| **Build Local Knowledge Indexes** | Checks the knowledge units of the solution (`.cmsis/kb/**/*.md` beside the active `*.csolution.yml`, and at the root of each workspace folder) and your own (`.cmsis/kb/**/*.md` of your home folder), and writes the index of each folder that has units, `.cmsis/knowledge.db` beside them; the knowledge tools read your own in every window, with or without a workspace. When an index is missing or older than its units, the extension offers to build it in a notification (yours in the window you are working in). Errors and warnings go to the Problems view; an index with errors is not written. See [Knowledge](#knowledge-always-on). |
 | **Open Knowledge Browser** | Read-only access to the bundled, pack, user and workspace knowledge indexes: browse units, filter and search them, read their text and files, and follow their relations. The **active project** search option uses the same target context as `knowledge_search`. |
 | **Copy Recent Problems** | Copies the last 50 warnings and errors this window recorded — failed debug-adapter requests, GDB-server errors, failed CMSIS tasks and build errors with file and line, Problems-panel errors, notifications, serial ports that went away — with time, source and next step, to paste into a bug report instead of a screenshot. The same records the agent reads with `get_recent_problems`; each is also written to the _CMSIS Developer Assistant_ output channel as `[problem #N] …` when its log level is Debug (**Set Log Level…** in the Output view). |
 
@@ -188,7 +187,7 @@ Deterministic reads of the current target's build output — no debug session ne
 
 ### Knowledge (always on)
 
-The CMSIS procedures, rules, concepts and the causes and fixes of tool messages, from the core index the extension ships (`resources/knowledge/core.db`), the `.knowledge/knowledge.db` of the installed packs, your own `~/.cmsis/knowledge.db` and a workspace folder's `.cmsis/knowledge.db`. See [Agent Skills](#agent-skills) for the procedures and [How It Works](#how-it-works) for the scoping.
+The CMSIS procedures, rules, concepts and the causes and fixes of tool messages, from the core index the extension ships (`resources/knowledge/core.db`), the `.knowledge/knowledge.db` of the installed packs, your own `~/.cmsis/knowledge.db`, a workspace folder's `.cmsis/knowledge.db` and the one beside the active `*.csolution.yml`. See [Agent Skills](#agent-skills) for the procedures and [How It Works](#how-it-works) for the scoping.
 
 A project and a user add their own knowledge as Markdown units, in `.cmsis/kb/` of a workspace folder and of the home folder, and the extension builds their indexes: [Your own knowledge](#your-own-knowledge) has the layout, the unit format and the checks. The indexes are asked in a fixed order (the core index, the packs, your own, the workspace), so when two of them have a unit with the same id, the first answers.
 
@@ -283,6 +282,7 @@ The knowledge tools read the core index the extension ships and the indexes of t
 | Whose | Units | Index | Read |
 |-------|-------|-------|------|
 | A project | `.cmsis/kb/**/*.md` of a workspace folder | `.cmsis/knowledge.db` of that folder | In a window that has the folder open |
+| A solution in a subfolder | `.cmsis/kb/**/*.md` beside the `*.csolution.yml`, where csolution keeps its `.cmsis/` folder | `.cmsis/knowledge.db` beside the `*.csolution.yml` | While CMSIS Solution has that solution active |
 | You | `.cmsis/kb/**/*.md` of your home folder: `~/.cmsis/kb/`, on Windows `%USERPROFILE%\.cmsis\kb\` | `~/.cmsis/knowledge.db`, beside your documents | In every window, with or without a workspace |
 
 A unit is one Markdown file about one thing: how a task is done on your board, a rule of your team, the cause and the fix of an error message. Sub-folders are for your own order and mean nothing to the index (`.cmsis/kb/segger/`); a `README.md` and a folder whose name starts with a dot are not read. The units of a project hold for every project their `applies_to` fits, and those without `applies_to` for every project. The previews 2.9.5 and 2.9.6-preview1 named the folder of a workspace `.cmsis/units/`: a workspace folder that still has it, and no `.cmsis/kb/`, is told to rename it, and nothing is read from the old folder.
@@ -298,10 +298,10 @@ Whoever clones the project has the units and no index; when they open the folder
 ### Building the index
 
 - **By the question.** When an index is missing or older than its units, a notification offers **Build Index**. It asks once for each change of the units; _Not Now_ holds until a unit changes or, for a workspace folder, until the window is reloaded, whichever comes first. The question about your own units appears in one window only, the one you are working in, however many are open.
-- **By command.** **CMSIS Developer Assistant: Build Workspace Knowledge Index** and **CMSIS Developer Assistant: Build User Knowledge Index** build at any time.
-- **Outside VS Code.** `cmsis-knowledge build --workspace <folder>` writes the same index, for CI. The tool is part of [cmsis-developer-assistant-tools](https://github.com/MatthiasHertelArm/cmsis-developer-assistant-tools), from 0.2.1.
+- **By command.** **CMSIS Developer Assistant: Build Local Knowledge Indexes** builds at any time, one after the other, every index whose folder has units: yours, each workspace folder's and the active solution's.
+- **Outside VS Code.** `cmsis-knowledge build --workspace <folder>` writes the same index, for CI. The tool is part of [cmsis-developer-assistant-tools](https://github.com/MatthiasHertelArm/cmsis-developer-assistant-tools), from 0.2.1; `status: user` from 0.2.2.
 
-Every build checks every unit and reports what it finds, each time it runs: in the Problems view with the file and the line, in the _CMSIS Developer Assistant_ output channel, and as a count in the notification that ends the build, whose **Show Problems** opens the view. An index is written only when no unit has an error; until then the index of the last good build stays in use. Warnings do not hold a build back. The agent finds the new units with its next `knowledge_search`, which names the indexes it read in its `Indexes:` line (`user`, `workspace`); nothing has to be restarted.
+Every build checks every unit and reports what it finds, each time it runs: in the Problems view with the file and the line, in the _CMSIS Developer Assistant_ output channel, and as a count in the notification that ends the build, whose **Show Problems** opens the view. An index is written only when no unit has an error; until then the index of the last good build stays in use. Warnings do not hold a build back. The agent finds the new units with its next `knowledge_search`, which names the indexes it read in its `Indexes:` line (`user`, `workspace`, `solution:<name>`); nothing has to be restarted.
 
 ### A unit
 
@@ -359,7 +359,7 @@ Every unit has these fields:
 | `type` | `concept` (what something is or how it works), `procedure` (the steps of a task), `rule` (what has to be done, or must not), `pattern` (a solution to reuse) or `troubleshooting` (a message or a symptom with its cause and its fix). |
 | `title` | One line. Put it in double quotes when it has a colon with a space after it; that holds for every value. |
 | `summary` | What a search shows of the unit, so it says what the unit answers. At most 40 words; more gets a warning. |
-| `status` | `draft` or `reviewed`, shown with the unit. |
+| `status` | `draft` (not yet read by a person; what an agent writes), `reviewed` (a person read it) or `user` (a person wrote it; an agent never sets it), shown with the unit. Any other value is an error. |
 
 These are optional:
 
@@ -606,7 +606,7 @@ knowledge engine with the **Knowledge Browser**. It combines the bundled core
 index (`resources/knowledge/core.db`), the index a pack ships
 (`.knowledge/knowledge.db` next to its PDSC), your own
 (`~/.cmsis/knowledge.db`) and the index of a workspace
-folder (`.cmsis/knowledge.db`) over procedures, rules, concepts and
+folder or of the active solution's folder (`.cmsis/knowledge.db`) over procedures, rules, concepts and
 troubleshooting knowledge. When a target is active, its board, device, packs
 and compiler scope `knowledge_search` to the units that apply; the browser's
 search opts into the same context with its "active project" box. Units can

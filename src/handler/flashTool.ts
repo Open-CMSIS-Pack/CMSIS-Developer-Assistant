@@ -33,7 +33,12 @@
  * failures reject with a `ToolError`; a pyOCD run that was killed at the
  * budget answers with status `timeout` (#11). The budget may run to 600 s
  * (#12) and is counted from the call, so the file and pyOCD lookups come
- * out of it. Without a folder open and without a named file the refusal is
+ * out of it: when they leave less than `MIN_PROGRAM_MS`, nothing is
+ * programmed and the answer says so, also with status `timeout`. The call
+ * holds the probe from its guard on, lookups included, so a second `flash`
+ * is refused whenever it comes; a pyOCD that is starting when the wait ends
+ * is let finish its start under that mark, and no further one is tried.
+ * Without a folder open and without a named file the refusal is
  * `NO_WORKSPACE`.
  */
 
@@ -42,6 +47,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { parse } from 'jsonc-parser';
 import type { IDebuggingExecutor } from '../debuggingExecutor';
+import { parseCmsisYaml } from '../core/buildFailure';
 import { guardProbe } from '../core/cmsisTasks';
 import {
     fileExists, FlashResult, flashWithPyocd, ProbeSelection, probePyocd, PyocdCandidate, pyocdProbeType, resolvePyocd,
@@ -49,23 +55,85 @@ import {
 import { cbuildRunDebugger, cbuildRunProbeId, parseCbuildRun } from '../core/packDocs/cbuildRun';
 import { noWorkspaceRefusal } from '../core/bootstrapState';
 import { ToolError, ToolText } from '../core/toolResult';
+import { apiToolsEnvironment } from '../utils/solutionQueries';
 import { LONG_LIMIT_CAP_MS } from './fence';
 import type { HandlerHost } from './host';
-import { probeRefusal } from './jobText';
+import { formatDuration, probeRefusal } from './jobText';
 
 /** Programming budget and fence default without a `timeoutMs`. */
 const DEFAULT_FLASH_MS = 60_000;
 /** Kept back from the budget so the tool answers before its fence. */
-const FENCE_MARGIN_MS = 1_500;
+export const FENCE_MARGIN_MS = 1_500;
+/**
+ * The least budget programming is started with: a pyOCD killed sooner than that would stop while it connects or
+ * erases. With the margin above it is why the tool takes no `timeoutMs` under `FLASH_MIN_WAIT_MS`.
+ */
+export const MIN_PROGRAM_MS = 1_000;
 /** The CMSIS Debugger extension, which bundles pyOCD under `tools/pyocd`. */
 const CMSIS_DEBUGGER_ID = 'Arm.vscode-cmsis-debugger';
 
 /** What the fence answers if the tool itself does not answer in time. */
-export const FLASH_FENCE_ADVICE = 'pyOCD may still be programming the target; flash answers PROBE_BUSY until it has ended — '
-    + 'do not start it again, and do not run pyOCD yourself.';
+export const FLASH_FENCE_ADVICE = 'The call may still be at work: it looks for pyOCD, whose first start can take a minute, or pyOCD is ending. '
+    + 'It starts no programming after its wait, and flash answers PROBE_BUSY until it has ended — call flash again then, and do not run '
+    + 'pyOCD yourself.';
 
-/** The file to program, or why there is none (with what to do about it, where that is not in the sentence). */
-type CbuildRunChoice = { file: string } | { problem: string; hint?: string } | { noWorkspace: true };
+/**
+ * The file to program, or why there is none (with what to do about it, where that is not in the sentence). `from` says where
+ * a file came from that neither the caller nor CMSIS Solution named for its active target.
+ */
+type CbuildRunChoice = { file: string; from?: string } | { problem: string; hint?: string } | { noWorkspace: true };
+
+/** The `target-type` of a cbuild-run file, read as YAML; undefined when the file cannot be read or names none. */
+function cbuildRunTargetType(file: string): string | undefined {
+    try {
+        const root = parseCmsisYaml(fs.readFileSync(file, 'utf8'));
+        const run = root !== null && typeof root === 'object' && !Array.isArray(root) ? root['cbuild-run'] : undefined;
+        const type = run !== null && typeof run === 'object' && !Array.isArray(run) ? run['target-type'] : undefined;
+        return typeof type === 'string' && type.trim() ? type.trim() : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Whether a file that CMSIS Solution did not name for its active target can be shown to be another target's image: CMSIS
+ * Solution names its active target, and the file's `target-type` is another type (compared exactly, as `targetMatches`
+ * does). The file is read here, before the pyOCD lookup, so that the programming budget counts the read; the question runs
+ * beside the lookup, and `refusal()` reads only an answer that has come by then, so it never costs the call any time.
+ * Anything not known (no answer yet, no type, an unreadable file) keeps the file.
+ */
+function otherTargetCheck(file: string, from: string, host: HandlerHost): { refusal(): Promise<ToolError | undefined> } {
+    const imageType = cbuildRunTargetType(file);
+    if (imageType === undefined) {
+        return { refusal: async () => undefined };
+    }
+    let active: string | undefined;
+    let answered = false;
+    const asked = Promise.resolve()
+        .then(() => host.activeTargetName?.())
+        .then((answer) => { active = answer; }, () => undefined)
+        .finally(() => { answered = true; });
+    return {
+        async refusal(): Promise<ToolError | undefined> {
+            // One turn for an answer that is already there; a pending question is not waited for.
+            await Promise.race([asked, Promise.resolve()]);
+            const activeType = active?.split('@')[0].trim();
+            if (!answered || !active || !activeType || activeType === imageType) {
+                return undefined;
+            }
+            return new ToolError('INVALID_ARGUMENT',
+                `${file} (${from}) is the image of target-type ${imageType}, but the active target of CMSIS Solution is ${active}, `
+                    + 'and no usable cbuild-run file of it was named.',
+                'Build the active target (cmsis_action build), or pass cbuildRunFile to program this image.');
+        },
+    };
+}
+
+/** The line a reply gains for a file that CMSIS Solution did not name for its active target (m07-1). */
+function imageNote(file: string, from: string): string {
+    return `Image: ${file}, ${from}. CMSIS Solution named no usable cbuild-run file of its active target, so this may be the image of `
+        + 'another target: pass cbuildRunFile to choose one.';
+}
 
 /** The `cmsis.cbuildRunFile` of the first launch configuration whose file exists. */
 async function cbuildRunFromLaunchJson(folder: vscode.WorkspaceFolder): Promise<string | undefined> {
@@ -118,11 +186,11 @@ async function chooseCbuildRun(requested: string | undefined, host: HandlerHost)
     }
     const fromLaunch = await cbuildRunFromLaunchJson(folder);
     if (fromLaunch) {
-        return { file: fromLaunch };
+        return { file: fromLaunch, from: 'from cmsis.cbuildRunFile in .vscode/launch.json' };
     }
     const matches = await host.findFiles('out/**/*.cbuild-run.yml', '**/node_modules/**', 10);
     if (matches.length === 1) {
-        return { file: matches[0].fsPath };
+        return { file: matches[0].fsPath, from: 'the only cbuild-run file under out/' };
     }
     if (matches.length > 1) {
         return {
@@ -168,31 +236,53 @@ function toolsEnvironment(cbuildRunFile: string, host: HandlerHost): string | un
     return undefined;
 }
 
+/** The usual wait for `pyocd --version`. */
+const PYOCD_PROBE_MS = 5_000;
+/** The wait for a pyOCD that did not answer in time, as on its first start after an install. */
+const PYOCD_FIRST_START_MS = 60_000;
+
 /** A runnable pyOCD, with its version and where it came from. */
 interface FoundPyocd extends PyocdCandidate {
     version: string;
 }
 
-/** The first pyOCD that answers `--version`, in lookup order; the ones that did not are reported. */
-async function findPyocd(cbuildRunFile: string, host: HandlerHost): Promise<{ found?: FoundPyocd; unusable: string[] }> {
+/**
+ * The first pyOCD that answers `--version`, in lookup order; the ones that
+ * did not are reported. Once `deadline` has passed no further candidate is
+ * started (`untried` counts them): the call can program nothing any more. A
+ * start that is under way then is let finish, so that the next call finds
+ * that pyOCD started.
+ */
+async function findPyocd(cbuildRunFile: string, host: HandlerHost, deadline: number): Promise<{ found?: FoundPyocd; unusable: string[]; untried: number }> {
     const environment = host.toolEnvironment();
+    const waits = environment.pyocdStartMs ?? { usual: PYOCD_PROBE_MS, first: PYOCD_FIRST_START_MS };
     const debuggerExtension = environment.extension(CMSIS_DEBUGGER_ID);
     const candidates = resolvePyocd({
         debuggerExtensionPath: debuggerExtension?.path,
         debuggerVersion: debuggerExtension?.version,
-        toolsEnvironmentYml: toolsEnvironment(cbuildRunFile, host),
+        // A solution never converted has no file: the API's environment of the window stands in (2.9.1 phase 4.3).
+        toolsEnvironmentYml: toolsEnvironment(cbuildRunFile, host) ?? await apiToolsEnvironment(),
         platform: environment.platform,
         pathEnv: environment.pathEnv,
     });
     const unusable: string[] = [];
-    for (const candidate of candidates) {
-        const version = await probePyocd(candidate.bin);
+    for (const [index, candidate] of candidates.entries()) {
+        if (host.now() >= deadline) {
+            return { unusable, untried: candidates.length - index };
+        }
+        const started = Date.now();
+        let version = await probePyocd(candidate.bin, waits.usual);
+        if (!version && Date.now() - started >= waits.usual) {
+            // The first start of a freshly installed pyOCD on macOS (Gatekeeper's check, the bundle unpacking) can take
+            // longer than a usual answer: a probe that ran out of time gets one longer wait before it counts as unusable.
+            version = await probePyocd(candidate.bin, waits.first);
+        }
         if (version) {
-            return { found: { ...candidate, version }, unusable };
+            return { found: { ...candidate, version }, unusable, untried: 0 };
         }
         unusable.push(candidate.bin);
     }
-    return { unusable };
+    return { unusable, untried: 0 };
 }
 
 /**
@@ -318,6 +408,26 @@ export function flashTimeoutMs(timeoutMs: number | undefined): number {
     return typeof timeoutMs === 'number' && timeoutMs > 0 ? Math.min(timeoutMs, LONG_LIMIT_CAP_MS) : DEFAULT_FLASH_MS;
 }
 
+/** Programming under a live debug session wedges most probes: refused. */
+function refuseUnderSession(executor: IDebuggingExecutor): void {
+    if (executor.hasDebugSession()) {
+        throw new ToolError('PROBE_BUSY',
+            'Refusing to flash while a debug session is active — programming under a live session wedges most probes.',
+            'Call stop_debugging first, then flash, then cmsis_action attach or load_and_debug.');
+    }
+}
+
+/** The answer of a call whose lookups left no time to program: pyOCD was not started on the target. */
+function notStarted(waitMs: number, tookMs: number, found: boolean): ToolText {
+    return {
+        text: `Flash not started — nothing was programmed. Finding the cbuild-run file and pyOCD took ${formatDuration(tookMs)} of the `
+            + `${formatDuration(waitMs)} wait, ${found ? 'which leaves too little time to program' : 'and pyOCD had not answered by then'}. `
+            + 'The first start of a newly installed pyOCD can take a minute. Call flash again, with a larger timeoutMs if this happens '
+            + 'again; do not run pyOCD yourself.',
+        status: 'timeout',
+    };
+}
+
 /** The body of `flash`, run inside the handler's fence; `waitMs` counts from the call. */
 export async function runFlash(
     executor: IDebuggingExecutor,
@@ -325,40 +435,57 @@ export async function runFlash(
     request: { cbuildRunFile?: string; timeoutMs?: number },
     waitMs: number = flashTimeoutMs(request.timeoutMs),
 ): Promise<ToolText> {
-    const deadline = host.now() + waitMs;
-    if (executor.hasDebugSession()) {
-        throw new ToolError('PROBE_BUSY',
-            'Refusing to flash while a debug session is active — programming under a live session wedges most probes.',
-            'Call stop_debugging first, then flash, then cmsis_action attach or load_and_debug.');
-    }
+    const called = host.now();
+    const deadline = called + waitMs;
+    refuseUnderSession(executor);
     const tracker = host.cmsisJobs();
     const verdict = guardProbe('flash', tracker.probeOwners(), false);
     if (!verdict.allowed) {
         throw probeRefusal('flash', '', verdict, host.now());
     }
-    const choice = await chooseCbuildRun(request.cbuildRunFile, host);
-    if ('noWorkspace' in choice) {
-        // No folder and no file named: the same refusal as cmsis_action's, with the way to open a project.
-        throw noWorkspaceRefusal('flash');
-    }
-    if ('problem' in choice) {
-        throw new ToolError('INVALID_ARGUMENT', choice.problem, choice.hint);
-    }
-    const pyocd = await findPyocd(choice.file, host);
-    if (!pyocd.found) {
-        const tried = pyocd.unusable.length > 0 ? ` (found, but it did not run: ${pyocd.unusable.join(', ')})` : '';
-        throw new ToolError('TOOL_DISABLED',
-            `pyOCD not found: it ships with the CMSIS Debugger extension (${CMSIS_DEBUGGER_ID}), and neither the solution's `
-                + `.cmsis/tools-environment.yml nor PATH names another one${tried}.`,
-            'Install or enable the CMSIS Debugger extension, or use cmsis_action load, which flashes through the CMSIS Solution '
-                + 'extension. Do not install pyOCD yourself.');
-    }
-    const probe = probeSelection(choice.file, host);
+    // The probe is this call's from here on, before the first await: a second flash that comes while the file and
+    // pyOCD are looked up is refused like one that comes while pyOCD programs.
     const release = tracker.beginFlash();
     try {
-        const budgetMs = Math.max(deadline - host.now() - FENCE_MARGIN_MS, 1_000);
+        const choice = await chooseCbuildRun(request.cbuildRunFile, host);
+        if ('noWorkspace' in choice) {
+            // No folder and no file named: the same refusal as cmsis_action's, with the way to open a project.
+            throw noWorkspaceRefusal('flash');
+        }
+        if ('problem' in choice) {
+            throw new ToolError('INVALID_ARGUMENT', choice.problem, choice.hint);
+        }
+        const typeCheck = choice.from !== undefined ? otherTargetCheck(choice.file, choice.from, host) : undefined;
+        const pyocd = await findPyocd(choice.file, host, deadline);
+        if (!pyocd.found && pyocd.untried === 0) {
+            const tried = pyocd.unusable.length > 0 ? ` (found, but it did not run: ${pyocd.unusable.join(', ')})` : '';
+            throw new ToolError('TOOL_DISABLED',
+                `pyOCD not found: it ships with the CMSIS Debugger extension (${CMSIS_DEBUGGER_ID}), and neither the solution's `
+                    + `.cmsis/tools-environment.yml nor PATH names another one${tried}.`,
+                'Install or enable the CMSIS Debugger extension, or use cmsis_action load, which flashes through the CMSIS Solution '
+                    + 'extension. Do not install pyOCD yourself.');
+        }
+        // The lookups came out of the wait. What is left may be nothing: the fence has answered by then, or is about
+        // to, and a pyOCD started now would be killed while it connects or erases.
+        const budgetMs = deadline - host.now() - FENCE_MARGIN_MS;
+        if (!pyocd.found || budgetMs < MIN_PROGRAM_MS) {
+            return notStarted(waitMs, host.now() - called, pyocd.found !== undefined);
+        }
+        // A session may have started while pyOCD was looked up: that answer comes first, as before.
+        refuseUnderSession(executor);
+        const otherTarget = await typeCheck?.refusal();
+        if (otherTarget !== undefined) {
+            throw otherTarget;
+        }
+        const probe = probeSelection(choice.file, host);
         const result = await flashWithPyocd(choice.file, budgetMs, { bin: pyocd.found.bin, probe });
-        return describeFlash(result, budgetMs, `${pyocd.found.version} from ${pyocd.found.from}`, probe);
+        const answer = describeFlash(result, budgetMs, `${pyocd.found.version} from ${pyocd.found.from}`, probe);
+        if (choice.from === undefined) {
+            return answer;
+        }
+        // Programmed as before; the reply says which image it was, since no one named it for the active target.
+        const note = imageNote(choice.file, choice.from);
+        return typeof answer === 'string' ? `${answer}\n${note}` : { ...answer, text: `${answer.text}\n${note}` };
     } finally {
         release();
     }

@@ -19,6 +19,36 @@ The [knowledge and documentation review](../reviews/2026-10-28-knowledge-and-doc
 | [Prepared cmsis-skills PR](cmsis-skills-start-cmsis-project-pr.md), [prepared 2.5.9 PR](upstream-pr-2.5.9.md) | Retain as dated drafts, not current submission instructions or proof of remote status. |
 | [Cross-extension calls](extension-calls.md), [storage overview](pack-docs-storage-overview.md), [storage requirements](pack-docs-storage.md) | Keep as current reference/integration material. The storage-provider interface remains a proposal, not an exposed API. |
 
+## Release 2.9.4: CMSIS Solution API V3, its document inventory and its build results
+
+This section and the two after it are the working plan of November 2026, kept as a record. What was released, and in which version, is in the [changelog](../../CHANGELOG.md); the code review of the 2.9.4 line is the [historical review record of 2026-11-22](../reviews/2026-11-22-release-2.9.4.md).
+
+Decided 2026-11-17: the three proposals below ship together as one preview with all their features; there is no separate 2.9.1 or 2.9.2 release. Decided 2026-11-18: that release is 2.9.4, not 2.9.3, and it carries everything on the branch `release/2.9.4`: these three and the ten issue fixes since 2.9.0 (#119, #124, #127, #128, #134, #135, #138, #139, #144, #145). The file names keep the numbers they were proposed under, so 2.9.1, 2.9.2 and 2.9.3 below name proposals, not releases. The release was to wait for the last of its CMSIS Solution dependencies: `getApi(3)` in a release, vscode-cmsis-solution PR #720 (`getBuildResult`; it replaced the draft #713 on 2026-11-17), and the document methods (G1a, G1b, G10 of the inventory proposal), of which only V3 existed on 2026-11-18.
+
+All three are previews of the 2.10.0 cycle (odd minor version, pre-release VSIX); 2.9.0 was the preview published then, with the extension of 2.8.0 and a new knowledge index. The first two were proposed as 2.8.1 and 2.8.2 and renumbered on 2026-11-14, after the decision of 2026-11-09 that no 2.8.x release follows 2.8.0. Written 2026-11-04 against 2.8.0 and vscode-cmsis-solution `main` `a9c1e69` (nightly `1.72.1-82-20261104`; neither feature is in the released 1.72.0). Order swapped the same day: the API release is unblocked and builds the seam the documentation release calls through; the documentation release is planned by stages of what CMSIS Solution offers and waits for a document API. 2.9.3 was added on 2026-11-17 from vscode-cmsis-solution PR #713, read at head `d2c0b0c`; it needs only 2.9.1's seam and fixes #140. On 2026-11-17 2.9.2 was merged into release 2.9.3: one release with the documentation inventory and the managed build. #713 was closed that evening in favour of PR #720, which keeps `build` as in V2 and adds `getBuildResult`; 2.9.3 was rewritten for it on 2026-11-18 (read at head `0dfe856`), and its decisions were taken again that day: builds start through V3 `build()`.
+
+| Proposal (file number) | Title | Size | Depends on | Decisions |
+|---|---|---|---|---|
+| 2.9.1 | [CMSIS Solution API V3 behind `cmsis_query` and `cmsis_action`](2.9.1-csolution-api-v3.md) | S + M + S + L + M + S | a CMSIS Solution release with `getApi(3)` | 6, decided 2026-11-17 (1 differs from the recommendation: V3 required, refused on 1.72.0); ships in release 2.9.4 |
+| 2.9.2 | [The target's documents through the CMSIS Solution document inventory](2.9.2-documentation-inventory.md) | stage 1 M + S, stage 2 S, stage 3 L | 2.9.1; the document manager (stage 1), a redraw on external changes (stage 2), V3 document methods (stage 3) | 6, decided 2026-11-17 (1, 3, 5 differ from the recommendations); ships in release 2.9.4 |
+| 2.9.3 | [Build results and output through `getBuildResult` of API V3](2.9.3-managed-build.md) | S + L + M + S + S | 2.9.1 phase 1; a CMSIS Solution build with vscode-cmsis-solution PR #720 (open on 2026-11-18; its CI build `1.72.1-115-b0807bd` is the test baseline until it is merged and in a nightly) | 7, decided 2026-11-18 for #720 (1 differs from the recommendation: builds start through V3 `build()`, not the commands); ships in release 2.9.4 |
+
+## Release 2.9.5: source browsing
+
+Decided 2026-11-22: the preview after 2.9.4 carries the proposal below, and it lives on the branch `release/2.9.5`, which was kept on top of `release/2.9.4` until that branch was merged into it on 2026-11-25; `release/2.9.4` no longer exists. With it comes a rule: an experimental feature is off by default, and what is on by default is not called experimental, so the documentation, build-artefact and knowledge groups lose the label. Phases 0 to 4 are implemented on the branch (2026-11-23); the checks on Windows and Linux and with a multi-project solution are open.
+
+| Proposal (file number) | Title | Size | Depends on | Decisions |
+|---|---|---|---|---|
+| 2.9.5 | [Source browsing from clangd's index: `source_find` and `source_get`](2.9.5-source-browsing.md) | S + M + M + S + S; an own clangd process L, on a decision | at run time the clangd extension with a clangd executable, and the clangd setup CMSIS Solution generates | 7; 1 to 4, 6 and 7 decided 2026-11-22 as recommended (2 with the rule above), 5 (clangd's diagnostics) decided 2026-11-23 as recommended: not offered |
+
+## Test quality: the pipeline for code that agents write
+
+Proposed 2026-11-25, after Stryker (`npm run test:mutation`, `stryker.config.mjs`) came into the repository the same day, and decided that day. Implemented: decision 7 (the stress test steps aside under instrumentation) with the set-up, and pilot 1 of step 3 (`faultDecoder.ts`, 99.5 %); the first step, the lint gate, is small.
+
+| Proposal (file) | Title | Size | Depends on | Decisions |
+|---|---|---|---|---|
+| test-quality-pipeline | [Test quality: the type system, tests from the specification, properties and the mutation score](test-quality-pipeline.md) | S + S + M + M + S | the Stryker set-up of 2026-11-25; a baseline run over `src/core/` before a threshold | 7, decided 2026-11-25 (3 differs from the recommendation: the mutation run stays local, no CI job) |
+
 ## Reading the historical record
 
 The original release plan, measurements and dated status notes follow unchanged in substance. Old Current state sections and unchecked decisions describe their recorded baseline, not today's code. Removed skill/source references that were broken now point to the verified 2.3.10 commit they discussed. For current instructions use the [agent guide](../agent-resources/debug_instructions.md), [user guide](../user-guide.md) and [architecture](../architecture/debugMCPServer.md).
@@ -114,7 +144,7 @@ These are defects in 2.3.10 that no board issue names. Some are fixed inside a p
 | Registry directory and files are world-readable on this Mac too (`TMPDIR` folder 0755, files 0644) | `workspaceRegistry.ts`, `atomicFile.ts` | #19 |
 | `npm run skills:sync -- --update` fails: upstream cmsis-skills added the `ethos-u` category, which `SkillCategory` rejects | [sync-skills.ts:163-166](../../scripts/sync-skills.ts#L163-L166) | none, small fix; prerequisite for #44 and #51 |
 | `read_cycle_counter` is annotated `readOnlyHint: true` but writes DEMCR and DWT_CTRL | [debugMCPServer.ts:631](../../src/debugMCPServer.ts#L631) | #51 (hook H5) |
-| The Serial Monitor bridge tells agents to use `serial_read_owned`, which does not exist | [serialMonitorBridge.ts:165](../../src/core/serialMonitorBridge.ts#L165) | none, one-line fix |
+| The Serial Monitor bridge tells agents to use `serial_read_owned`, which does not exist | `serialMonitorBridge.ts:165` | none; the module was removed in 2.10.0 with the monitor subscription |
 | The Pack Docs panel runs any command id its webview posts. The panel is CSP-protected, so the risk is low, but the ids should be allowlisted | `packDocsPanel.ts:247-251` | none, small fix |
 | `armDocs.ts` points to `test/transport/arm-catalogue-check.js`, which does not exist | [armDocs.ts:117-123](../../src/core/packDocs/armDocs.ts#L117-L123) | none |
 | The `ensureStoppedSession` hints say "start_debugging" for CMSIS projects and never name `pause_execution` | [debuggingHandler.ts:378-384](../../src/debuggingHandler.ts#L378-L384) | #20 |

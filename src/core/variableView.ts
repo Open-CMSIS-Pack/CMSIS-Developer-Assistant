@@ -204,7 +204,7 @@ export function renderVariableNames(scopes: DapScope[], limits?: Pick<ListingLim
             }
             if (hidden > 0) {
                 total += hidden;
-                out += `  … ${hidden} more — pass scope: 'local' or inspect one frame with get_frame_variables\n`;
+                out += `  … ${hidden} more — pass scope: 'local' or read one frame with get_variables_values { frameId }\n`;
             }
         } else {
             out += '  No variables in this scope\n';

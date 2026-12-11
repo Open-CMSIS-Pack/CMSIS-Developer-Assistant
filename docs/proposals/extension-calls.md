@@ -288,7 +288,13 @@ extension and check that it is neither asked nor activated.
 
 ### Serial Monitor exports and UI commands
 
-[`SerialMonitorBridge`](../../src/core/serialMonitorBridge.ts) lazily gets
+> **Since 2.10.0 there is no bridge.** `serial_subscribe_monitor` and
+> `serial_unsubscribe_monitor` were removed with the module
+> `src/core/serialMonitorBridge.ts`, because version 0 of the Serial Monitor's
+> API has no data event. The paragraphs about the bridge are the 2.7.0 state
+> this inventory was checked against.
+
+`SerialMonitorBridge` (`src/core/serialMonitorBridge.ts`) lazily gets
 `ms-vscode.vscode-serial-monitor`, activates it if necessary, calls
 `exports.getApi(0, context)` with this extension's context, and caches the
 returned API. Missing exports, a refused API version or a missing context

@@ -125,6 +125,112 @@ async function main() {
     }
     reset();
     {
+        // Two sessions, as on a multi-core launch: the focus sits on core 1, the request goes to core 0.
+        const core1 = makeSession(() => undefined, { type: 'gdbtarget', name: 'Core1' }, 'Core1');
+        const core0 = makeSession((c) => (c === 'stackTrace' ? { stackFrames: [{ id: 30, name: 'main', line: 3 }] } : undefined), { type: 'gdbtarget', name: 'Core0' }, 'Core0');
+        const t0 = trackerFor(core0.session);
+        focusOn(core0.session);
+        stub.debug.activeStackItem = { session: core1.session, threadId: 9, frameId: 90 };
+        const ex = new DebuggingExecutor();
+        await ex.stepOver();
+        check('RC1m another session\'s focus is not used: no stopped thread known → threadId 1', core0.calls[0].json === '{"threadId":1}' && core1.calls.length === 0, core0.calls);
+        event(t0, 'stopped', { reason: 'breakpoint', threadId: 4 });
+        core0.calls.length = 0;
+        await ex.stepOver();
+        check('RC1m the session\'s last stopped thread instead', core0.calls[0].json === '{"threadId":4}', core0.calls);
+        event(t0, 'continued', {});
+        core0.calls.length = 0;
+        await ex.pause();
+        check('RC1m kept while the target runs', core0.calls[0].json === '{"threadId":4}', core0.calls);
+        core0.calls.length = 0;
+        await ex.getCallStack();
+        check('RC1m call stack of the session\'s own thread', core0.calls[0].command === 'stackTrace' && core0.calls[0].args.threadId === 4, core0.calls);
+        const state = await ex.getCurrentDebugState();
+        check('RC1m the snapshot keeps the focused frame, as before (the frame lookup is unchanged)', state.frameId === 90, { frameId: state.frameId, calls: core0.calls });
+    }
+    reset();
+    {
+        // A host session whose worker thread 4 continues and exits; the main thread then stops without a threadId, nothing focused.
+        const variants = [
+            ['after a stop of thread 1', true, false],
+            ['without an earlier stop', false, false],
+            ['after a stop of thread 1, focus on another session', true, true],
+            ['without an earlier stop, focus on another session', false, true],
+        ];
+        for (const [label, firstStop, foreignFocus] of variants) {
+            reset();
+            const live = new Set([1, 4]);
+            const py = makeSession((c, a) => {
+                if (c === 'stackTrace') {
+                    if (!live.has(a.threadId)) { throw new Error(`Unknown thread id ${a.threadId}`); }
+                    return { stackFrames: [{ id: 10 * a.threadId, name: a.threadId === 1 ? 'main' : 'worker', line: 3 }] };
+                }
+                return undefined;
+            }, { type: 'python', name: 'Py' }, 'Py');
+            focusOn(py.session);
+            const tp = trackerFor(py.session);
+            if (firstStop) { event(tp, 'stopped', { reason: 'breakpoint', threadId: 1, allThreadsStopped: true }); }
+            event(tp, 'continued', { threadId: 4, allThreadsContinued: false });
+            live.delete(4);
+            event(tp, 'thread', { reason: 'exited', threadId: 4 });
+            event(tp, 'stopped', { reason: 'pause', allThreadsStopped: true });
+            if (foreignFocus) { stub.debug.activeStackItem = { session: makeSession(() => undefined, { type: 'python', name: 'Other' }, 'Other').session, threadId: 9, frameId: 90 }; }
+            const frames = await rejects(new DebuggingExecutor().getCallStack()) ?? 'no error';
+            const sent = py.calls.filter((c) => c.command === 'stackTrace').map((c) => c.args.threadId);
+            check(`RC1x a thread that exited is not remembered (${label}): thread 1 as before`, eq(sent, [1]) && frames === 'no error', { sent, frames: frames.message ?? frames });
+        }
+        reset();
+        // A thread that exits is forgotten only when it is the one remembered.
+        const s = makeSession(() => undefined, { type: 'gdbtarget', name: 'Core0' }, 'Core0');
+        focusOn(s.session);
+        const ts = trackerFor(s.session);
+        event(ts, 'stopped', { reason: 'breakpoint', threadId: 4 });
+        event(ts, 'thread', { reason: 'exited', threadId: 7 });
+        event(ts, 'thread', { reason: 'started', threadId: 9 });
+        stub.debug.activeStackItem = { session: makeSession(() => undefined, { type: 'gdbtarget', name: 'Core1' }, 'Core1').session, threadId: 9, frameId: 90 };
+        await new DebuggingExecutor().stepOver();
+        check('RC1x another thread\'s exit or start leaves the remembered thread', s.calls[0].json === '{"threadId":4}', s.calls);
+    }
+    reset();
+    {
+        // X4: two cores, both stopped on thread 1 with top frame 1000; B's frame is focused, the request goes to A. A's
+        // adapter refuses `$pc` without a frame, as the CMSIS Debugger adapter does. The base sends frame 1000, valid on A.
+        const coreFake = (c, a) => {
+            if (c === 'stackTrace') { return { stackFrames: [{ id: 1000, name: 'main', line: 3 }] }; }
+            if (c === 'evaluate' && a.frameId === undefined) { throw new Error('No frame selected'); }
+            if (c === 'evaluate') { return { result: '0x08000234 <main>' }; }
+            return undefined;
+        };
+        const b = makeSession(coreFake, { type: 'gdbtarget', name: 'CoreB' }, 'CoreB');
+        const a = makeSession(coreFake, { type: 'gdbtarget', name: 'CoreA' }, 'CoreA');
+        event(trackerFor(b.session), 'stopped', { reason: 'breakpoint', threadId: 1 });
+        event(trackerFor(a.session), 'stopped', { reason: 'breakpoint', threadId: 1 });
+        focusOn(a.session);
+        stub.debug.activeStackItem = { session: b.session, threadId: 1, frameId: 1000 };
+        const regs = await new DebuggingExecutor().readCoreRegisters(undefined, ['pc']);
+        const sent = a.calls.filter((c) => c.command === 'evaluate').map((c) => c.args.frameId);
+        check('X4 a register read on A with B\'s frame focused sends frame 1000 and reads A\'s PC, as before', regs.pc === '0x08000234 <main>' && eq(sent, [1000]) && b.calls.length === 0, { regs, sent });
+    }
+    for (const [label, events] of [
+        // X10: threads 1 and 4 stopped, 4 last; only 4 is resumed by a `continue` reply, no `continued` event.
+        ['X10 a thread resumed alone by a reply, nothing focused: the stack of thread 1, as before',
+            [['stopped', { reason: 'breakpoint', threadId: 1, allThreadsStopped: false }], ['stopped', { reason: 'breakpoint', threadId: 4, allThreadsStopped: false }]]],
+        // X6: worker 4 continues and exits without a `thread` event (the CMSIS Debugger adapter sends none); main stops without a threadId.
+        ['X6 a thread that left without a `thread` event, nothing focused: the stack of thread 1, as before',
+            [['continued', { threadId: 4, allThreadsContinued: false }], ['stopped', { reason: 'pause', allThreadsStopped: true }]]],
+    ]) {
+        reset();
+        const py = makeSession((c, a) => (c === 'stackTrace' ? { stackFrames: [{ id: 10 * a.threadId, name: a.threadId === 1 ? 'main' : 'worker', line: 3 }] } : undefined),
+            { type: 'python', name: 'Py' }, 'Py');
+        focusOn(py.session);
+        const tp = trackerFor(py.session);
+        for (const [ev, body] of events) { event(tp, ev, body); }
+        const frames = await new DebuggingExecutor().getCallStack();
+        const sent = py.calls.filter((c) => c.command === 'stackTrace').map((c) => c.args.threadId);
+        check(label, eq(sent, [1]) && frames[0]?.name === 'main', { sent, frames: frames.map((f) => f.name) });
+    }
+    reset();
+    {
         const pairs = [['stepOver', 'next', 'workbench.action.debug.stepOver'], ['stepInto', 'stepIn', 'workbench.action.debug.stepInto'],
             ['stepOut', 'stepOut', 'workbench.action.debug.stepOut'], ['continue', 'continue', 'workbench.action.debug.continue'],
             ['pause', 'pause', 'workbench.action.debug.pause']];
@@ -960,8 +1066,6 @@ async function main() {
         await ex.readExceptionFrame(0x30000f00, undefined, 0x28);
         check('F3 exception frame behind the additional state context: 0x28 + 32 bytes from SP up',
             calls[0].json === '{"memoryReference":"0x30000f00","count":72}', calls.map((c) => c.json));
-        const info = await ex.getFaultInfo();
-        check('F getFaultInfo text', info.startsWith('=== Cortex-M Fault Analysis ==='));
         reset();
         const e = await rejects(new DebuggingExecutor().readFaultRegisters());
         console.log(`       fault no session: ${e && e.message}`);
@@ -1250,7 +1354,7 @@ async function main() {
             && eq(r, { scopes: [{ name: 'Local', variablesReference: 1, expensive: false, variables: [{ name: 'v1' }] }], skipped: ['Registers'] }), r);
         calls.length = 0;
         const r2 = await ex.getVariablesForFrame(3, 'all');
-        check('V4 get_frame_variables\' all leaves it out too', eq(reads(), [1]) && eq(r2.skipped, ['Registers']), r2);
+        check('V4 a frame by id: all leaves it out too', eq(reads(), [1]) && eq(r2.skipped, ['Registers']), r2);
         scopes = [...scopes, { name: 'Global', variablesReference: 4, expensive: true }];
         calls.length = 0;
         const r3 = await ex.getVariables(3, 'global');
@@ -1328,6 +1432,28 @@ async function main() {
         stub.debug.stopDebugging = async () => { throw new Error('stop bad'); };
         const e = await rejects(new DebuggingExecutor().stopDebugging(session));
         console.log(`       S5 text: ${e && e.message}`);
+    }
+    reset();
+    {
+        // #127: with no session listed, VS Code's stop without an argument cancels the starts it still prepares;
+        // with one listed it would end every session, so nothing is sent.
+        const calls = [];
+        stub.debug.stopDebugging = async (...args) => { calls.push(args); };
+        const sent = await new DebuggingExecutor().cancelPendingStarts();
+        check('cancelPendingStarts without a session: one stop without an argument', sent === true && eq(calls, [[]]), calls);
+        const focused = makeSession(() => undefined);
+        focusOn(focused.session);
+        calls.length = 0;
+        check('cancelPendingStarts with a focused session: nothing sent', await new DebuggingExecutor().cancelPendingStarts() === false && calls.length === 0, calls);
+        reset();
+        trackerFor(makeSession(() => undefined).session);
+        check('cancelPendingStarts with a live session out of focus: nothing sent',
+            await new DebuggingExecutor().cancelPendingStarts() === false && calls.length === 0, calls);
+        reset();
+        stub.debug.stopDebugging = async () => { throw new Error('cancel bad'); };
+        const e = await rejects(new DebuggingExecutor().cancelPendingStarts());
+        check('cancelPendingStarts: a failure is wrapped', e && e.message === 'Cancelling the pending debug start failed: cancel bad', e && e.message);
+        stub.debug.stopDebugging = async () => {};
     }
     reset();
     {

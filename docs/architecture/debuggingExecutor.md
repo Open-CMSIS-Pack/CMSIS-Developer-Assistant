@@ -38,8 +38,14 @@ With every DAP request in one class, all of them follow the same rules:
 `resolveActiveSession()` (`src/utils/sessionStateTracker.ts`) picks the
 session: the one VS Code has focused, else the most recently started live
 session, since multi-core `gdbtarget` launches often leave none focused.
-Thread and frame ids come from VS Code's focused stack item; they are not
-checked against the chosen session.
+The thread id of run control and the call stack comes from VS Code's
+focused stack item when it belongs to the chosen session, and is 1 when
+nothing is focused (`focusedThreadId()` in `src/executor/common.ts`). On a
+multi-core launch the focus may sit on another core's session, whose thread
+ids mean nothing to the chosen one; the thread is then the last one the
+chosen session's `stopped` or `continued` events named, unless a DAP
+`thread` event reported that thread exited, else 1. Frame ids still come
+from the focused stack item, whichever session it belongs to.
 
 Whether a target is halted is decided by the DAP `stopped` and `continued`
 events, which the tracker registered at activation records for every
@@ -75,7 +81,15 @@ can fake only the part a case drives.
   session (the parent of a multi-core launch) is stopped, and once the tracker
   has seen it end, its launch configuration is started again, so a failure
   comes back to the caller (#13). Other adapters use VS Code's restart
-  command.
+  command. `cancelPendingStarts()` asks VS Code to cancel what it still
+  prepares of a start that has no session yet, with
+  `vscode.debug.stopDebugging()` and no argument, as the Debug toolbar's Stop
+  does then (#127). It is sent only while no session is listed, since with
+  one the same call ends every session. It is best effort, not evidence that
+  the start is gone: VS Code registers a launch only after awaits of its own
+  (workspace trust, activation, saving), and looks at the cancel only at some
+  steps — a picker closes, the wait for a pre-launch task ends — so a launch
+  not registered yet, one past those steps and one in a modal dialog go on.
 - **Readiness.** `hasActiveSession()` is true when a session exists, answers
   a `threads` probe and is halted. `getSessionStatus()` classifies the session
   as `no-session`, `initializing`, `running`, `stopped` or `unresponsive`

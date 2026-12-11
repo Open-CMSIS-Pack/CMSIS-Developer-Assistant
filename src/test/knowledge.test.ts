@@ -29,12 +29,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { componentsOf, packsOf } from '../core/knowledge/projectFacts';
 import { appliesIn, contextEntities, inScope, isIncomplete, knownMessages, messageLines, ProjectFacts, searchKnowledge, sectionOf, unitsNamed } from '../core/knowledge/search';
 import { detailOf, graphAround, overviewOf, renderMarkdown, TYPE_ORDER, unitRows } from '../core/knowledge/browse';
-import { discoverIndexes, installedPackIndexes, localRepositoryIndexes, workspaceIndexes } from '../core/knowledge/packIndexes';
-import { interleaveByRank, KnowledgeIndex, KnowledgeSet, packScopeOf, safeSymptomPattern } from '../core/knowledge/store';
+import { discoverIndexes, installedPackIndexes, localRepositoryIndexes, sameIndexFile, solutionIndexes, userIndexes, workspaceIndexes } from '../core/knowledge/packIndexes';
+import { interleaveByRank, KnowledgeIndex, KnowledgeSet, packScopeOf, READ_RELATIONS, readRank, safeSymptomPattern } from '../core/knowledge/store';
+import type { KnowledgeNode } from '../core/knowledge/store';
 import { isKnowledgeOp, isKnownOp, isPackDocsDocOp, isPackDocsOp, KNOWLEDGE_OPS } from '../core/opTable';
 import { composeInstructions } from '../core/serverInstructions';
 import { silentLog } from '../core/packDocs/host';
-import { isToolReply, ToolError, textOf } from '../core/toolResult';
+import { isToolReply, Refusal, ToolError, textOf } from '../core/toolResult';
 import { KnowledgeHandler } from '../knowledgeHandler';
 import { externalUrl, graphDepth, knowledgePanelHtml } from '../knowledgePanel';
 import { KNOWLEDGE_PANEL_SCRIPT } from '../knowledgePanelPage';
@@ -322,6 +323,14 @@ suite('knowledge tools', () => {
             assert.strictEqual(sectionOf(CAUSE, 'cause'), 'The device pack is not installed.');
         });
 
+        test('a unit without any text is incomplete, as the builder says when it leaves it out of search; an entity is not', () => {
+            const node = (kind: string, body: string): KnowledgeNode => ({ id: 'x', kind, type: 'troubleshooting', title: 'X', summary: '', body, meta: {} });
+            assert.strictEqual(isIncomplete(node('knowledge', '')), true);
+            assert.strictEqual(isIncomplete(node('knowledge', ' \n\t ')), true);
+            assert.strictEqual(isIncomplete(node('entity', '')), false);
+            assert.strictEqual(isIncomplete(node('knowledge', 'Some text.')), false);
+        });
+
         test('the budget and k bound the answer; the first hit always fits', () => {
             const all = searchKnowledge(index, 'stack sizing pattern debug sequences M302 board', { includeIncomplete: true });
             assert.ok(all.results.length > 2);
@@ -510,6 +519,52 @@ suite('knowledge tools', () => {
             all.dispose();
         });
 
+        test('the browser reads the open index and searches it whole: every match, the incomplete ones too, in the project or outside it', async () => {
+            const reader = await handler.browseIndex();
+            assert.strictEqual(reader.file, file);
+            assert.strictEqual(reader.unitCount(), index.unitCount());
+            assert.strictEqual(handler.indexFile(), file);
+
+            const inProject = await handler.browseSearch('stack sizing pattern', true);
+            assert.deepStrictEqual(inProject.ids, ['fx-generic'], 'the Cortex-M55 unit is not for this project');
+            assert.strictEqual(inProject.context, 'STM32U585AIIx, Cortex-M33, GCC');
+            assert.strictEqual(inProject.note, undefined);
+            assert.ok(inProject.matched >= 1, String(inProject.matched));
+            const everywhere = await handler.browseSearch('stack sizing pattern', false);
+            assert.ok(everywhere.ids.includes('fx-m55') && !everywhere.ids.includes('fx-generic'), everywhere.ids.join());
+            assert.strictEqual(everywhere.context, undefined);
+            assert.strictEqual(everywhere.note, undefined, 'no project was asked for');
+
+            const message = await handler.browseSearch("board mounted device 'XYZ123' not found", false);
+            assert.strictEqual(message.ids[0], 'ts-csolution-board-mounted-device');
+            assert.deepStrictEqual(message.exact, ['ts-csolution-board-mounted-device']);
+            // knowledge_search leaves this unit out and counts it; the browser lists it.
+            const incomplete = await handler.browseSearch('no installed board was found', false);
+            assert.ok(incomplete.ids.includes('ts-csolution-no-board'), incomplete.ids.join());
+
+            const others = [
+                handlerFor({ indexPath: file, facts: { device: 'MYNEWCHIP', compiler: 'AC6' } }),
+                handlerFor({ indexPath: file, note: 'no folder is open' }),
+                handlerFor({ indexPath: file }),
+                handlerFor({}),
+            ];
+            try {
+                const unknownCore = await others[0].browseSearch('stack sizing pattern', true);
+                assert.deepStrictEqual(unknownCore.unverified, ['fx-m55'], JSON.stringify(unknownCore));
+                assert.strictEqual(unknownCore.context, 'MYNEWCHIP, AC6');
+                const noFolder = await others[1].browseSearch('stack sizing pattern', true);
+                assert.strictEqual(noFolder.note, 'no folder is open');
+                assert.strictEqual(noFolder.context, undefined);
+                assert.deepStrictEqual(noFolder.ids, everywhere.ids, 'without a project nothing is filtered');
+                assert.strictEqual((await others[2].browseSearch('stack sizing pattern', true)).note, 'no active project');
+                assert.strictEqual(others[3].indexFile(), undefined);
+                await refusedAs('TOOL_DISABLED', others[3].browseIndex(), /No knowledge index is set/);
+                await refusedAs('TOOL_DISABLED', others[3].browseSearch('stack', false), /No knowledge index is set/);
+            } finally {
+                others.forEach((each) => each.dispose());
+            }
+        });
+
         test('knowledge_get returns the whole body, however long', async () => {
             const reply = await handler.handleKnowledgeGet({ id: 'proc-long' });
             const text = textOf(reply);
@@ -537,9 +592,14 @@ suite('knowledge tools', () => {
             assert.match(text, /2 relations:\n {2}← refines fx-m55 · pattern · Stack sizing pattern for Cortex-M55\n {6}Stack sizing with Helium\.\n {2}← requires proc-long/);
             assert.match(textOf(await handler.handleKnowledgeExpand({ id: 'fx-generic', relation: 'requires' })), /1 relation of kind requires:/);
             const big = await handler.handleKnowledgeExpand({ id: 'pack:Big::Pack' });
-            assert.match(textOf(big), /61 relations, the first 40 shown, knowledge units first:\n {2}← references proc-long/);
+            assert.match(textOf(big), /61 relations \(part_of 60, references 1\), the first 40 shown, knowledge units first:\n {2}← references proc-long/);
             assert.match(textOf(big), /21 more are not shown; pass relation to narrow\./);
             assert.ok(isToolReply(big) && big.data?.total === 61);
+            assert.deepStrictEqual(big.data?.byRelation, { part_of: 60, references: 1 });
+            // One relation alone names no counts.
+            const one = await handler.handleKnowledgeExpand({ id: 'pack:Big::Pack', relation: 'part_of' });
+            assert.match(textOf(one), /^pack:Big::Pack · pack · Big::Pack\n60 relations of kind part_of, the first 40 shown, knowledge units first:\n/);
+            assert.ok(isToolReply(one) && one.data?.byRelation === undefined);
             assert.match(textOf(await handler.handleKnowledgeExpand({ id: 'rule-empty' })), /No relations\./);
         });
 
@@ -549,6 +609,48 @@ suite('knowledge tools', () => {
             await refusedAs('INVALID_ARGUMENT', handler.handleKnowledgeGet({ id: 'nope' }), /has no "nope"/);
             await refusedAs('TOOL_DISABLED', handlerFor({}).handleKnowledgeSearch({ query: 'x' }), /No knowledge index is set/);
             await refusedAs('INVALID_ARGUMENT', handlerFor({ indexPath: path.join(dir, 'absent.db') }).handleKnowledgeGet({ id: 'x' }), /does not exist/);
+        });
+
+        test('only a confirmed miss is a Refusal, which the runner keeps out of the error log; an index failure is not', async () => {
+            const refusal = (work: Promise<unknown>): Promise<void> => assert.rejects(work, (failure: unknown) => failure instanceof Refusal);
+            const failure = (work: Promise<unknown>): Promise<void> =>
+                assert.rejects(work, (caught: unknown) => caught instanceof ToolError && !(caught instanceof Refusal));
+            await refusal(handler.handleKnowledgeSearch({ query: '  ' }));
+            await refusal(handler.handleKnowledgeGet({ id: '  ' }));
+            await refusal(handler.handleKnowledgeExpand({ id: '' }));
+            await refusal(handler.handleKnowledgeGet({ id: 'nope' }));
+            await refusal(handler.handleKnowledgeExpand({ id: 'x'.repeat(300) }));
+            await failure(handlerFor({}).handleKnowledgeSearch({ query: 'x' }));
+            await failure(handlerFor({ indexPath: path.join(dir, 'absent.db') }).handleKnowledgeGet({ id: 'x' }));
+            const text = path.join(dir, 'refusal-notes.db');
+            fs.writeFileSync(text, 'not a database');
+            const broken = handlerFor({ indexPath: text });
+            try {
+                await failure(broken.handleKnowledgeGet({ id: 'x' }));
+            } finally {
+                broken.dispose();
+            }
+        });
+
+        test('a miss while an index place cannot be read is no confirmed miss: the same failure, not a Refusal', async function () {
+            if (process.platform === 'win32' || process.getuid?.() === 0) {
+                this.skip();
+            }
+            const folder = path.join(dir, 'locked-ws');
+            const dotCmsis = path.join(folder, '.cmsis');
+            fs.mkdirSync(dotCmsis, { recursive: true });
+            const locked = handlerFor({ indexPath: file, folders: [folder] });
+            fs.chmodSync(dotCmsis, 0o000);
+            try {
+                await assert.rejects(locked.handleKnowledgeGet({ id: 'ws-clock' }), (caught: unknown) => caught instanceof ToolError
+                    && !(caught instanceof Refusal) && caught.code === 'INVALID_ARGUMENT' && caught.message === 'The knowledge index has no "ws-clock"'
+                    && caught.hint === 'Take the id from a knowledge_search result.');
+                fs.chmodSync(dotCmsis, 0o755);
+                await assert.rejects(locked.handleKnowledgeGet({ id: 'ws-clock' }), (caught: unknown) => caught instanceof Refusal);
+            } finally {
+                fs.chmodSync(dotCmsis, 0o755);
+                locked.dispose();
+            }
         });
 
         test('a file that is no index, and an index of another schema version, are refused', async () => {
@@ -579,6 +681,34 @@ suite('knowledge tools', () => {
             fs.utimesSync(own, new Date(), new Date(Date.now() + 5_000));
             assert.match(textOf(await live.handleKnowledgeGet({ id: 'fx-new' })), /new body$/);
             live.dispose();
+        });
+
+        test('a search that waits for the project is not broken when the set is closed meanwhile, as a build in this window does', async () => {
+            let release = (): void => undefined;
+            const gate = new Promise<void>((resolve) => { release = resolve; });
+            let waiting = 0;
+            const slow = new KnowledgeHandler({
+                indexPath: () => file, includeIncomplete: () => false, packRoot: async () => undefined, workspaceFolders: () => [],
+                projectFacts: async () => { waiting++; await gate; return { facts }; }, log: silentLog,
+            }, { timeoutMs: 5_000 });
+            try {
+                const search = slow.handleKnowledgeSearch({ query: 'board mounted device STM32U585AIIx not found' })
+                    .then((reply) => textOf(reply).split('\n')[0], (failure: unknown) => `failed: ${failure instanceof Error ? failure.message : String(failure)}`);
+                const browse = slow.browseSearch('stack sizing pattern', true)
+                    .then((found) => found.ids.join(), (failure: unknown) => `failed: ${failure instanceof Error ? failure.message : String(failure)}`);
+                const lines = slow.knownMessageLines(['board mounted device X not found']).then((found) => found.length);
+                while (waiting < 3) {
+                    await new Promise((resolve) => setTimeout(resolve, 5));
+                }
+                slow.dispose();
+                release();
+                const [searched, browsed, known] = await Promise.all([search, browse, lines]);
+                assert.deepStrictEqual({ searched: /^Knowledge search: /.test(searched) ? 'answered' : searched, browsed, known },
+                    { searched: 'answered', browsed: 'fx-generic', known: 1 });
+            } finally {
+                release();
+                slow.dispose();
+            }
         });
 
         test('the lines for a failed build name complete units, and never throw', async () => {
@@ -771,6 +901,21 @@ suite('knowledge tools', () => {
             assert.deepStrictEqual(discoverIndexes(path.join(dir, 'absent'), []), []);
         });
 
+        test('the .cmsis folder of the active solution is read, as csolution keeps it beside the csolution file', () => {
+            const app = path.join(dir, 'ws', 'apps', 'blinky');
+            fs.mkdirSync(path.join(app, '.cmsis'), { recursive: true });
+            const appFile = path.join(app, '.cmsis', 'knowledge.db');
+            writePackIndex(appFile);
+            const solution = path.join(app, 'Blinky.csolution.yml');
+            assert.deepStrictEqual(solutionIndexes([solution]), [{ label: 'solution:Blinky', file: appFile }]);
+            assert.deepStrictEqual(solutionIndexes([path.join(dir, 'nowhere', 'X.csolution.yml')]), []);
+            assert.deepStrictEqual(discoverIndexes(undefined, [path.join(dir, 'ws')], [], undefined, [solution]),
+                [{ label: 'workspace', file: wsFile }, { label: 'solution:Blinky', file: appFile }]);
+            // A solution at the root of the folder: one file, the folder's label.
+            assert.deepStrictEqual(discoverIndexes(undefined, [path.join(dir, 'ws')], [], undefined, [path.join(dir, 'ws', 'Root.csolution.yml')]),
+                [{ label: 'workspace', file: wsFile }]);
+        });
+
         test('ranked lists are merged by rank, the base first within a rank', () => {
             assert.deepStrictEqual(interleaveByRank([['a', 'b', 'c'], ['x', 'b', 'y', 'z']], 10), ['a', 'x', 'b', 'c', 'y', 'z']);
             assert.deepStrictEqual(interleaveByRank([['a', 'b'], ['x']], 2), ['a', 'x']);
@@ -785,6 +930,7 @@ suite('knowledge tools', () => {
             assert.strictEqual(packScopeOf('base', {}), undefined);
             assert.strictEqual(packScopeOf('workspace', {}), undefined);
             assert.strictEqual(packScopeOf('workspace:my-project', {}), undefined);
+            assert.strictEqual(packScopeOf('user', { scope: 'workspace' }), undefined);
         });
 
         test('symptom patterns outside the bounded grammar are refused and counted; matching uses no backtracking', () => {
@@ -858,6 +1004,79 @@ suite('knowledge tools', () => {
             }
         });
 
+        test('what the browser and the id lookup read from a set is what its indexes hold together; a view owns no file', () => {
+            const pack = new KnowledgeIndex(packFile);
+            const set = new KnowledgeSet([{ label: 'base', file }, { label: 'MyVendor::MYCHIP_DFP@1.2.0', file: packFile }]);
+            try {
+                assert.strictEqual(set.file, file, 'the base file names the set');
+                assert.deepStrictEqual(index.sources(), [{ label: 'base', file, units: index.unitCount() }]);
+                assert.strictEqual(index.fileOf('fx-generic'), file);
+                assert.strictEqual(index.fileOf('pk-errata-dma'), undefined);
+                assert.strictEqual(set.fileOf('fx-generic'), file);
+                assert.strictEqual(set.fileOf('pk-errata-dma'), packFile);
+                assert.strictEqual(set.fileOf('no-such-unit'), undefined);
+                assert.deepStrictEqual(set.scopesOf('no-such-unit'), []);
+
+                const units = set.units().map((unit) => unit.id);
+                assert.deepStrictEqual(units, [...index.units(), ...pack.units()].map((unit) => unit.id), 'the base first, each index in its own order');
+                assert.strictEqual(units.length, set.unitCount());
+                assert.ok(units.includes('pk-errata-dma') && units.includes('fx-generic'), units.join());
+                // The base wins a clash: the same file a second time adds no unit to the list.
+                const twice = new KnowledgeSet([{ label: 'base', file }, { label: 'again', file }]);
+                try {
+                    assert.strictEqual(twice.units().length, index.unitCount());
+                } finally {
+                    twice.close();
+                }
+
+                const troubleshooting = set.unitIdsWithPrefix('ts-', 20);
+                assert.strictEqual(troubleshooting.length, index.unitIdsWithPrefix('ts-', 20).length + 1);
+                assert.ok(troubleshooting.includes('ts-pack-boot') && troubleshooting.includes('ts-packchk-m302'), troubleshooting.join());
+                assert.deepStrictEqual(troubleshooting, [...troubleshooting].sort(), 'in id order across the indexes');
+                assert.deepStrictEqual(set.unitIdsWithPrefix('ts-', 2), ['ts-csolution-board-mounted-device', 'ts-csolution-no-board'], 'the limit holds for the set');
+
+                const startup = set.componentIds('Device:Startup').sort();
+                assert.deepStrictEqual(startup, ['component:Infineon::Device:Startup', 'component:Keil::Device:Startup']);
+                assert.deepStrictEqual(pack.componentIds('Device:Startup'), [], 'both come from the base');
+
+                const edges = (reader: { relationCounts(): { relation: string; count: number }[] }, relation: string): number =>
+                    reader.relationCounts().find((entry) => entry.relation === relation)?.count ?? 0;
+                for (const relation of ['applies_to', 'refines', 'has_core']) {
+                    assert.ok(edges(pack, relation) > 0, relation);
+                    assert.strictEqual(edges(set, relation), edges(index, relation) + edges(pack, relation), relation);
+                }
+                const counts = set.relationCounts().map((entry) => entry.count);
+                assert.deepStrictEqual(counts, [...counts].sort((a, b) => b - a), 'the largest first');
+                assert.deepStrictEqual([...set.assetCounts()], [...index.assetCounts(), ...pack.assetCounts()]);
+                assert.strictEqual(set.assetCounts().get('proc-long'), 1);
+
+                assert.deepStrictEqual(index.howToCoverage([]), new Map());
+                assert.deepStrictEqual(set.howToCoverage(['hard', 'fault']), new Map([['proc-debug-live', 2]]), 'the pack has no procedure that names them');
+
+                const view = set.forContext(undefined);
+                assert.notStrictEqual(view, set);
+                assert.strictEqual(view.file, file);
+                view.close();
+                assert.strictEqual(set.node('pk-errata-dma')?.title, 'MYCHIP DMA errata', 'closing a view closes no file');
+            } finally {
+                set.close();
+                pack.close();
+            }
+        });
+
+        test('no file at all, and a database without the tables of an index, are typed failures', () => {
+            assert.throws(() => new KnowledgeSet([]), (failure: unknown) =>
+                failure instanceof ToolError && failure.code === 'TOOL_DISABLED' && /No knowledge index is set/.test(failure.message));
+            const partial = path.join(dir, 'partial.db');
+            const db = new DatabaseSync(partial);
+            db.exec('CREATE TABLE nodes(id TEXT PRIMARY KEY)');
+            db.close();
+            const notAnIndex = (failure: unknown): boolean => failure instanceof ToolError && failure.code === 'INVALID_ARGUMENT'
+                && failure.message.includes(`${partial} is not a knowledge index: it has no edges, nodes_fts table`);
+            assert.throws(() => new KnowledgeIndex(partial), notAnIndex);
+            assert.throws(() => new KnowledgeSet([{ label: 'base', file }, { label: 'Some::Pack@1.0.0', file: partial }]), notAnIndex);
+        });
+
         test('the handler opens the packs of the pack root and the workspace with the base, and reopens when one appears', async () => {
             const own = path.join(dir, 'set-root');
             fs.mkdirSync(own, { recursive: true });
@@ -872,6 +1091,104 @@ suite('knowledge tools', () => {
             assert.match(text, /Indexes: base and V::P@2\.0\.0 \(2 units; its pack is not in the project\), workspace \(2 units\)\./);
             assert.match(textOf(await live.handleKnowledgeGet({ id: 'ts-pack-boot' })), /^ts-pack-boot · troubleshooting · draft · error-catalog · from V::P@2\.0\.0\n/);
             live.dispose();
+        });
+
+        test('the user\'s own index, .cmsis/knowledge.db of the home folder: read after the packs and before the workspace, whatever the workspace', async () => {
+            const home = path.join(dir, 'home');
+            fs.mkdirSync(path.join(home, '.cmsis', 'kb'), { recursive: true });
+            assert.deepStrictEqual(userIndexes(home), [], 'units without an index are not read');
+            assert.deepStrictEqual(userIndexes(undefined), []);
+            assert.deepStrictEqual(userIndexes(''), []);
+            const userFile = path.join(home, '.cmsis', 'knowledge.db');
+            writePackIndex(userFile);
+            assert.deepStrictEqual(userIndexes(home), [{ label: 'user', file: userFile }]);
+            assert.deepStrictEqual(discoverIndexes(root, [path.join(dir, 'ws')], [], home).map((f) => f.label),
+                ['MyVendor::MYCHIP_DFP@1.2.0', 'Local::Knowledge@0.1.0 (local)', 'user', 'workspace']);
+            assert.deepStrictEqual(discoverIndexes(root, [], [], undefined).map((f) => f.label), ['MyVendor::MYCHIP_DFP@1.2.0', 'Local::Knowledge@0.1.0 (local)']);
+            // The home folder opened as a workspace folder: one index, the user's.
+            assert.deepStrictEqual(discoverIndexes(undefined, [home, path.join(dir, 'ws')], [], home).map((f) => f.label), ['user', 'workspace:ws']);
+
+            const own = path.join(dir, 'user-root');
+            fs.mkdirSync(own, { recursive: true });
+            const hostWith = (userFolder: (() => string | undefined) | undefined, folders: string[]): KnowledgeHandler => new KnowledgeHandler({
+                indexPath: () => file, includeIncomplete: () => false, packRoot: async () => own,
+                workspaceFolders: () => folders, projectFacts: async () => ({ note: 'no folder is open' }), log: silentLog,
+                ...(userFolder ? { userFolder } : {}),
+            }, { timeoutMs: 5_000 });
+            // No folder open: the user's units are there all the same.
+            let live = hostWith(() => home, []);
+            let text = textOf(await live.handleKnowledgeSearch({ query: 'image not signed' }));
+            assert.match(text, /Indexes: base and user \(2 units\)\./);
+            assert.match(text, /1\. ts-pack-boot · troubleshooting · draft · exact symptom · from user/);
+            live.dispose();
+            // With a workspace: the user's first, so its unit answers for an id both have.
+            live = hostWith(() => home, [path.join(dir, 'ws')]);
+            text = textOf(await live.handleKnowledgeSearch({ query: 'image not signed' }));
+            assert.match(text, /Indexes: base and user \(2 units\), workspace \(2 units\)\./);
+            assert.match(textOf(await live.handleKnowledgeGet({ id: 'ts-pack-boot' })), / · from user\n/);
+            // A workspace's index is built against the user's; the user's own against the base and the packs only.
+            assert.deepStrictEqual(await live.knownIndexFiles(), [file, userFile]);
+            assert.deepStrictEqual(await live.knownIndexFiles(false), [file]);
+            live.dispose();
+            // A host that names no home folder, or fails to: no such index, and no failure.
+            for (const none of [undefined, (): undefined => undefined, (): string => {
+                throw new Error('no home');
+            }]) {
+                live = hostWith(none, [path.join(dir, 'ws')]);
+                assert.match(textOf(await live.handleKnowledgeSearch({ query: 'image not signed' })), /Indexes: base and workspace \(2 units\)\./);
+                assert.deepStrictEqual(await live.knownIndexFiles(), [file]);
+                live.dispose();
+            }
+        });
+
+        test('the setting naming the user\'s own index through a link: the index is opened once, and its relations are counted once', async function () {
+            if (process.platform === 'win32') {
+                this.skip();
+            }
+            const home = path.join(dir, 'linked-home');
+            fs.mkdirSync(path.join(home, '.cmsis'), { recursive: true });
+            const userFile = path.join(home, '.cmsis', 'knowledge.db');
+            writePackIndex(userFile);
+            const link = path.join(dir, 'linked-index.db');
+            fs.symlinkSync(userFile, link);
+            const live = new KnowledgeHandler({
+                indexPath: () => link, includeIncomplete: () => false, packRoot: async () => undefined, userFolder: () => home,
+                workspaceFolders: () => [], projectFacts: async () => ({ note: 'no folder is open' }), log: silentLog,
+            }, { timeoutMs: 5_000 });
+            try {
+                assert.match(textOf(await live.handleKnowledgeExpand({ id: 'pk-errata-dma', relation: 'applies_to' })), /\n1 relation of kind applies_to:\n/);
+                assert.doesNotMatch(textOf(await live.handleKnowledgeSearch({ query: 'image not signed' })), /Indexes:/);
+                assert.deepStrictEqual(await live.knownIndexFiles(), [link]);
+            } finally {
+                live.dispose();
+            }
+            assert.strictEqual(sameIndexFile(link, userFile), true);
+            assert.strictEqual(sameIndexFile(userFile, packFile), false);
+            // A file that cannot be resolved is compared by its spelling, as before.
+            const gone = path.join(dir, 'no-such-index.db');
+            assert.strictEqual(sameIndexFile(gone, gone), true);
+            assert.strictEqual(sameIndexFile(gone, `${dir}/./no-such-index.db`), false);
+        });
+
+        test('the index beside the active csolution in a subfolder is searched and read; a failing or absent answer costs nothing', async () => {
+            const app = path.join(dir, 'ws2', 'apps', 'blinky');
+            fs.mkdirSync(path.join(app, '.cmsis'), { recursive: true });
+            fs.copyFileSync(packFile, path.join(app, '.cmsis', 'knowledge.db'));
+            const hostWith = (solutionFiles?: () => Promise<string[]>): KnowledgeHandler => new KnowledgeHandler({
+                indexPath: () => file, includeIncomplete: () => false, packRoot: async () => undefined,
+                workspaceFolders: () => [path.join(dir, 'ws2')], projectFacts: async () => ({ note: 'no folder is open' }), solutionFiles, log: silentLog,
+            }, { timeoutMs: 5_000 });
+            let live = hostWith(async () => [path.join(app, 'Blinky.csolution.yml')]);
+            assert.match(textOf(await live.handleKnowledgeSearch({ query: 'image not signed' })), /Indexes: base and solution:Blinky \(2 units\)\./);
+            assert.match(textOf(await live.handleKnowledgeGet({ id: 'ts-pack-boot' })), / · from solution:Blinky\n/);
+            live.dispose();
+            for (const none of [undefined, async (): Promise<string[]> => [], async (): Promise<string[]> => {
+                throw new Error('no answer');
+            }]) {
+                live = hostWith(none);
+                assert.doesNotMatch(textOf(await live.handleKnowledgeSearch({ query: 'image not signed' })), /solution:Blinky/);
+                live.dispose();
+            }
         });
 
         test('the index of the active target\'s pack in a folder outside the pack root is read, labelled like a local pack', async () => {
@@ -890,6 +1207,25 @@ suite('knowledge tools', () => {
             const failing = hostWith(async () => { throw new Error('the extension went away'); });
             assert.ok(!textOf(await failing.handleKnowledgeSearch({ query: 'image not signed' })).includes('(local)'), 'a failing host adds nothing');
             failing.dispose();
+        });
+
+        test('the indexes a build knows are found within a deadline: a pack root or pack folders that never come leave the base alone', async () => {
+            const never = (): Promise<never> => new Promise<never>(() => undefined);
+            const hosts = [
+                new KnowledgeHandler({
+                    indexPath: () => file, includeIncomplete: () => false, packRoot: async () => undefined, packFolders: never,
+                    workspaceFolders: () => [], projectFacts: async () => ({}), log: silentLog,
+                }, { timeoutMs: 5_000, knownIndexesMs: 50 }),
+                new KnowledgeHandler({
+                    indexPath: () => file, includeIncomplete: () => false, packRoot: never,
+                    workspaceFolders: () => [], projectFacts: async () => ({}), log: silentLog,
+                }, { timeoutMs: 5_000, knownIndexesMs: 50 }),
+            ];
+            const answers = await Promise.all(hosts.map((host) => Promise.race([
+                host.knownIndexFiles(false),
+                new Promise<string>((resolve) => setTimeout(() => resolve('no answer after 2 s'), 2_000)),
+            ])));
+            assert.deepStrictEqual(answers, [[file], [file]]);
         });
 
         test('an unreadable pack index fails the call with its file named', async () => {
@@ -971,6 +1307,300 @@ suite('knowledge tools', () => {
         });
     });
 
+    suite('read links', () => {
+        type Qual = string | { quote?: string; other?: string };
+        let readFile: string;
+        let packFile: string;
+
+        /** An index of units, entities and edges; the fourth part of an edge is its `qual`, an object or the text as it is stored. */
+        function writeEdgeIndex(file: string, units: [id: string, type: string][], entities: [id: string, type: string][],
+            edges: [src: string, relation: string, dst: string, qual?: Qual][]): void {
+            const db = new DatabaseSync(file);
+            db.exec(`
+                BEGIN;
+                CREATE TABLE nodes(id TEXT PRIMARY KEY, kind TEXT, type TEXT, domain TEXT, title TEXT, summary TEXT, body TEXT, meta JSON);
+                CREATE TABLE edges(src TEXT, rel TEXT, dst TEXT, qual JSON, PRIMARY KEY(src, rel, dst));
+                CREATE VIRTUAL TABLE nodes_fts USING fts5(id UNINDEXED, title, summary, body, symptoms, triggers, tokenize='porter unicode61');
+                CREATE TABLE info(key TEXT PRIMARY KEY, value TEXT);
+            `);
+            const node = db.prepare('INSERT INTO nodes VALUES(?,?,?,?,?,?,?,?)');
+            for (const [id, type] of units) {
+                node.run(id, 'knowledge', type, null, `Unit ${id}`, '', 'text', '{}');
+            }
+            for (const [id, type] of entities) {
+                node.run(id, 'entity', type, null, id.slice(id.indexOf(':') + 1), null, null, '{}');
+            }
+            const edge = db.prepare('INSERT INTO edges VALUES(?,?,?,?)');
+            for (const [src, relation, dst, qual] of edges) {
+                edge.run(src, relation, dst, qual === undefined ? null : typeof qual === 'string' ? qual : JSON.stringify(qual));
+            }
+            db.exec('COMMIT');
+            db.close();
+        }
+
+        const about = Array.from({ length: 41 }, (_, i) => `rl-about-${String(i).padStart(2, '0')}`);
+        const lineOf = (neighbour: { direction: string; relation: string; id: string }): string =>
+            (neighbour.direction === 'out' ? `${neighbour.relation} → ${neighbour.id}` : `← ${neighbour.relation} ${neighbour.id}`);
+        const handlerOn = (indexPath: string): KnowledgeHandler => new KnowledgeHandler({
+            indexPath: () => indexPath, includeIncomplete: () => false, packRoot: async () => undefined,
+            workspaceFolders: () => [], projectFacts: async () => ({ note: 'no folder is open' }), log: silentLog,
+        }, { timeoutMs: 5_000 });
+
+        suiteSetup(() => {
+            // `device:RL0` has a stated relation from a unit, one to an entity, 41 `about` links that units gave and one `example`.
+            // `rl-hub` has one stated relation and a read link of every kind, with the forms of `qual` that an index can hold.
+            readFile = path.join(dir, 'read-links.db');
+            writeEdgeIndex(readFile, [['rl-stated', 'rule'], ['rl-hub', 'concept'], ...about.map((id): [string, string] => [id, 'concept'])],
+                [['device:RL0', 'device'], ['pack:RL::Pack', 'pack'], ['tool:rl', 'tool']],
+                [['rl-stated', 'applies_to', 'device:RL0'], ['device:RL0', 'part_of', 'pack:RL::Pack'],
+                    ...about.map((id): [string, string, string, Qual] => [id, 'about', 'device:RL0', { quote: 'the RL0 device' }]),
+                    ['rl-hub', 'requires', 'rl-stated', { quote: 'a stated relation has no quote' }],
+                    ['rl-hub', 'details', 'rl-about-01', { quote: 'one case\n    of the general text', other: 'the general text' }],
+                    ['rl-hub', 'builds_on', 'rl-about-00', 'no JSON'],
+                    ['rl-hub', 'uses', 'tool:rl', { quote: 'run rl --check' }],
+                    ['rl-hub', 'about', 'pack:RL::Pack', { quote: 'the pack RL::Pack' }],
+                    // Without a direction: stored once, from the lower id, here with the place in the target's text only.
+                    ['rl-about-02', 'see_also', 'rl-hub', { other: 'see the hub' }],
+                    ['rl-hub', 'example', 'device:RL0', { quote: 'x'.repeat(320) }]]);
+            // A second index, as a pack ships it, with one stated relation and one read link of the same device.
+            packFile = path.join(dir, 'read-links-pack.db');
+            writeEdgeIndex(packFile, [['rl-pack-rule', 'rule'], ['rl-pack-note', 'concept']], [],
+                [['rl-pack-rule', 'constrains', 'device:RL0'], ['rl-pack-note', 'about', 'device:RL0', { quote: 'RL0 in this pack' }]]);
+        });
+
+        test('the six relations of a read link in the order of their use, and none is a relation that the search or the scope reads', () => {
+            assert.deepStrictEqual([...READ_RELATIONS], ['details', 'builds_on', 'uses', 'about', 'see_also', 'example']);
+            // The names of the knowledge base (`READ_RELATIONS` of its tools/build_index.py), whatever their order there.
+            assert.deepStrictEqual([...READ_RELATIONS].sort(), ['about', 'builds_on', 'details', 'example', 'see_also', 'uses']);
+            assert.deepStrictEqual(['applies_to', 'runs', 'details', 'example'].map(readRank), [0, 0, 1, 6]);
+            // The relations that store.ts reads by name: a read link under one of them would replace a hit, scope a unit or ship a file.
+            for (const stated of ['refines', 'applies_to', 'scoped_to', 'part_of', 'has_core', 'mounted_on', 'has_part', 'references']) {
+                assert.strictEqual(readRank(stated), 0, stated);
+            }
+        });
+
+        test('one index lists the stated relations before the read links, and the read links in the order of their use', () => {
+            const one = new KnowledgeIndex(readFile);
+            try {
+                const { neighbours, total } = one.neighbours('device:RL0', undefined, 40);
+                assert.strictEqual(total, 44);
+                assert.deepStrictEqual(neighbours.map(lineOf),
+                    ['← applies_to rl-stated', 'part_of → pack:RL::Pack', ...about.slice(0, 38).map((id) => `← about ${id}`)]);
+                assert.ok(neighbours.every((neighbour) => neighbour.quote === undefined), 'no quote unless asked for');
+                // One relation alone keeps its order, by id.
+                const only = one.neighbours('device:RL0', 'about', 40);
+                assert.strictEqual(only.total, 41);
+                assert.deepStrictEqual(only.neighbours.map(lineOf), about.slice(0, 40).map((id) => `← about ${id}`));
+                // A unit: its stated relation, then the text it details, what it builds on, its tool, what it is about, what to read with it, its example.
+                assert.deepStrictEqual(one.neighbours('rl-hub', undefined, 40).neighbours.map(lineOf), ['requires → rl-stated', 'details → rl-about-01',
+                    'builds_on → rl-about-00', 'uses → tool:rl', 'about → pack:RL::Pack', '← see_also rl-about-02', 'example → device:RL0']);
+                assert.deepStrictEqual(one.neighbours('rl-about-00', undefined, 40).neighbours.map(lineOf), ['← builds_on rl-hub', 'about → device:RL0']);
+                assert.deepStrictEqual(one.neighbours('rl-about-07', undefined, 40).neighbours.map(lineOf), ['about → device:RL0']);
+            } finally {
+                one.close();
+            }
+        });
+
+        test('a quote that is no text, an array, an object or a number, gives no quote', () => {
+            const odd = path.join(dir, 'read-links-odd.db');
+            writeEdgeIndex(odd, [['q-hub', 'concept'], ['q-array', 'concept'], ['q-object', 'concept'], ['q-number', 'concept'], ['q-text', 'concept']], [],
+                [['q-hub', 'about', 'q-array', '{"quote": ["a", "b"]}'], ['q-hub', 'about', 'q-object', '{"quote": {"x": 1}, "other": ["c"]}'],
+                    ['q-hub', 'about', 'q-number', '{"quote": 5}'], ['q-hub', 'about', 'q-text', { quote: 'a text' }]]);
+            const one = new KnowledgeIndex(odd);
+            try {
+                const quotes = one.neighbours('q-hub', undefined, 40, true).neighbours.map((neighbour) => [neighbour.id, neighbour.quote]);
+                assert.deepStrictEqual(quotes, [['q-array', undefined], ['q-number', undefined], ['q-object', undefined], ['q-text', { here: 'a text' }]]);
+            } finally {
+                one.close();
+            }
+        });
+
+        test('a set keeps that order over its indexes: no read link of one index stands before a stated relation of another', () => {
+            const alone = new KnowledgeSet([{ label: 'base', file: readFile }]);
+            const both = new KnowledgeSet([{ label: 'base', file: readFile }, { label: 'RL::Pack@1.0.0', file: packFile }]);
+            try {
+                assert.deepStrictEqual(alone.neighbours('device:RL0', undefined, 40).neighbours.map(lineOf),
+                    ['← applies_to rl-stated', 'part_of → pack:RL::Pack', ...about.slice(0, 38).map((id) => `← about ${id}`)]);
+                assert.deepStrictEqual(alone.neighbours('rl-hub', undefined, 40).neighbours.map(lineOf), ['requires → rl-stated', 'details → rl-about-01',
+                    'builds_on → rl-about-00', 'uses → tool:rl', 'about → pack:RL::Pack', '← see_also rl-about-02', 'example → device:RL0']);
+                const { neighbours, total } = both.neighbours('device:RL0', undefined, 40);
+                assert.strictEqual(total, 46);
+                assert.deepStrictEqual(neighbours.map(lineOf),
+                    ['← applies_to rl-stated', '← constrains rl-pack-rule', 'part_of → pack:RL::Pack', ...about.slice(0, 37).map((id) => `← about ${id}`)]);
+                // A smaller limit than the stated relations: the read links have no line.
+                assert.deepStrictEqual(both.neighbours('device:RL0', undefined, 2).neighbours.map(lineOf), ['← applies_to rl-stated', '← constrains rl-pack-rule']);
+            } finally {
+                alone.close();
+                both.close();
+            }
+        });
+
+        test('the counts of a node name every relation it has, in the order of the list, and add up to its total', () => {
+            const one = new KnowledgeIndex(readFile);
+            const both = new KnowledgeSet([{ label: 'base', file: readFile }, { label: 'RL::Pack@1.0.0', file: packFile }]);
+            try {
+                assert.deepStrictEqual(one.relationCountsOf('device:RL0'), [{ relation: 'applies_to', count: 1 }, { relation: 'part_of', count: 1 },
+                    { relation: 'about', count: 41 }, { relation: 'example', count: 1 }]);
+                assert.deepStrictEqual(both.relationCountsOf('device:RL0').map((entry) => `${entry.relation} ${entry.count}`),
+                    ['applies_to 1', 'constrains 1', 'part_of 1', 'about 42', 'example 1']);
+                for (const reader of [one, both]) {
+                    for (const id of ['device:RL0', 'rl-hub', 'rl-about-00', 'pack:RL::Pack', 'tool:rl', 'rl-stated']) {
+                        const counts = reader.relationCountsOf(id);
+                        assert.strictEqual(counts.reduce((sum, entry) => sum + entry.count, 0), reader.neighbours(id, undefined, 1).total, id);
+                        for (const entry of counts) {
+                            assert.strictEqual(reader.neighbours(id, entry.relation, 1).total, entry.count, `${id} ${entry.relation}`);
+                        }
+                    }
+                }
+                assert.deepStrictEqual(one.relationCountsOf('no-such-node'), []);
+            } finally {
+                one.close();
+                both.close();
+            }
+        });
+
+        test('knowledge_expand names the relations of a cut list with their counts, and its order when read links are among the lines', async () => {
+            const handler = handlerOn(readFile);
+            try {
+                const reply = await handler.handleKnowledgeExpand({ id: 'device:RL0' });
+                const text = textOf(reply);
+                assert.ok(text.startsWith('device:RL0 · device · RL0\n'
+                    + '44 relations (applies_to 1, part_of 1, about 41, example 1), the first 40 shown, '
+                    + 'stated relations (knowledge units first) before links read from the texts:\n'
+                    + '  ← applies_to rl-stated · rule · Unit rl-stated\n  part_of → pack:RL::Pack · pack · RL::Pack\n  ← about rl-about-00 · concept · Unit rl-about-00\n'), text);
+                assert.ok(text.endsWith('\n  ← about rl-about-37 · concept · Unit rl-about-37\n4 more are not shown; pass relation to narrow.'), text);
+                assert.ok(isToolReply(reply));
+                assert.deepStrictEqual(reply.data?.byRelation, { applies_to: 1, part_of: 1, about: 41, example: 1 });
+                // A list that is whole names no counts and no order: the lines say it all.
+                assert.strictEqual(textOf(await handler.handleKnowledgeExpand({ id: 'rl-hub' })), ['rl-hub · concept · Unit rl-hub', '7 relations:',
+                    '  requires → rl-stated · rule · Unit rl-stated', '  details → rl-about-01 · concept · Unit rl-about-01',
+                    '  builds_on → rl-about-00 · concept · Unit rl-about-00', '  uses → tool:rl · tool · rl', '  about → pack:RL::Pack · pack · RL::Pack',
+                    '  ← see_also rl-about-02 · concept · Unit rl-about-02', '  example → device:RL0 · device · RL0'].join('\n'));
+            } finally {
+                handler.dispose();
+            }
+        });
+
+        test('knowledge_expand shows the quotes of a read link for one relation only, each on a line, by the text it is in', async () => {
+            const handler = handlerOn(readFile);
+            const expand = async (id: string, relation?: string): Promise<string> => textOf(await handler.handleKnowledgeExpand({ id, relation }));
+            try {
+                // Without a relation: no quote, in the text and in the data.
+                const mixed = await handler.handleKnowledgeExpand({ id: 'rl-hub' });
+                assert.doesNotMatch(textOf(mixed), /this text|its text/);
+                assert.ok(isToolReply(mixed) && !JSON.stringify(mixed.data).includes('quote'));
+                // `quote` is a place in the text of the source, `other` one in the text of the target; a line break in it is a space.
+                assert.strictEqual(await expand('rl-hub', 'details'), 'rl-hub · concept · Unit rl-hub\n1 relation of kind details:\n'
+                    + '  details → rl-about-01 · concept · Unit rl-about-01\n      this text: "one case of the general text"\n      its text: "the general text"');
+                assert.ok((await expand('rl-about-01', 'details')).endsWith(
+                    '  ← details rl-hub · concept · Unit rl-hub\n      this text: "the general text"\n      its text: "one case of the general text"'));
+                // An edge without a direction is stored once: the same quote from both ends.
+                assert.ok((await expand('rl-hub', 'see_also')).endsWith('  ← see_also rl-about-02 · concept · Unit rl-about-02\n      this text: "see the hub"'));
+                assert.ok((await expand('rl-about-02', 'see_also')).endsWith('  see_also → rl-hub · concept · Unit rl-hub\n      its text: "see the hub"'));
+                // From the entity, the quote is in the text of the unit on the line.
+                const cut = await handler.handleKnowledgeExpand({ id: 'device:RL0', relation: 'about' });
+                assert.ok(textOf(cut).startsWith('device:RL0 · device · RL0\n41 relations of kind about, the first 40 shown, knowledge units first:\n'
+                    + '  ← about rl-about-00 · concept · Unit rl-about-00\n      its text: "the RL0 device"\n'), textOf(cut));
+                assert.ok(isToolReply(cut) && cut.data?.byRelation === undefined);
+                assert.deepStrictEqual((cut.data?.neighbours as { quote?: unknown }[])[0].quote, { there: 'the RL0 device' });
+                // A `qual` that is no JSON gives no quote and no failure; a stated relation shows none; a long quote is cut.
+                assert.ok((await expand('rl-hub', 'builds_on')).endsWith('  builds_on → rl-about-00 · concept · Unit rl-about-00'));
+                assert.ok((await expand('rl-hub', 'requires')).endsWith('  requires → rl-stated · rule · Unit rl-stated'));
+                assert.ok((await expand('rl-hub', 'example')).endsWith(`  example → device:RL0 · device · RL0\n      this text: "${'x'.repeat(300)}…"`));
+            } finally {
+                handler.dispose();
+            }
+        });
+
+        test('knowledge_expand cuts a quote over 300 characters in its data as in its text, and returns a shorter one as it is', async () => {
+            const long = path.join(dir, 'read-links-long.db');
+            const exact = `  ${'ab\n\t'.repeat(74)}  `; // 300 characters, white space at both ends and inside
+            const longHere = `${'y'.repeat(299)}\n${'z'.repeat(700)}`;
+            const longThere = 'w'.repeat(301);
+            writeEdgeIndex(long, [['lq-hub', 'concept'], ['lq-long', 'concept'], ['lq-exact', 'concept']], [],
+                [['lq-hub', 'about', 'lq-long', { quote: longHere, other: longThere }], ['lq-hub', 'about', 'lq-exact', { quote: exact, other: 'short' }]]);
+            const handler = handlerOn(long);
+            try {
+                assert.strictEqual(exact.length, 300);
+                const reply = await handler.handleKnowledgeExpand({ id: 'lq-hub', relation: 'about' });
+                assert.ok(isToolReply(reply));
+                const quotes = Object.fromEntries((reply.data?.neighbours as { id: string; quote?: unknown }[]).map((neighbour) => [neighbour.id, neighbour.quote]));
+                assert.deepStrictEqual(quotes['lq-exact'], { here: exact, there: 'short' });
+                assert.deepStrictEqual(quotes['lq-long'], { here: `${longHere.slice(0, 300)}…`, there: `${'w'.repeat(300)}…` });
+                // The text as before: white space made one space, then cut.
+                assert.ok(textOf(reply).includes(`\n      this text: "${'y'.repeat(299)} …"\n      its text: "${'w'.repeat(300)}…"`), textOf(reply));
+                assert.ok(textOf(reply).includes(`\n      this text: "${exact.replace(/\s+/g, ' ').trim()}"\n      its text: "short"`), textOf(reply));
+            } finally {
+                handler.dispose();
+            }
+        });
+
+        test('knowledge_expand never cuts a quote inside a character of two UTF-16 units, in its data and in its text', async () => {
+            const file = path.join(dir, 'read-links-astral.db');
+            const bulb = '\u{1F4A1}';
+            const quoteA = ` ${'a'.repeat(298)}${bulb}`; // 301 UTF-16 units; unit 300 is the second half of the bulb
+            const quoteB = `${'b'.repeat(299)}${bulb} more text`; // the cut at 300 falls inside the bulb in both renderings
+            writeEdgeIndex(file, [['as-hub', 'concept'], ['as-a', 'concept'], ['as-b', 'concept']], [],
+                [['as-hub', 'about', 'as-a', { quote: quoteA, other: 'x' }], ['as-hub', 'about', 'as-b', { quote: quoteB, other: 'y' }]]);
+            const handler = handlerOn(file);
+            try {
+                const reply = await handler.handleKnowledgeExpand({ id: 'as-hub', relation: 'about' });
+                assert.ok(isToolReply(reply));
+                const quotes = Object.fromEntries((reply.data?.neighbours as { id: string; quote?: { here?: string } }[])
+                    .map((neighbour) => [neighbour.id, neighbour.quote?.here]));
+                assert.strictEqual(quotes['as-a'], ` ${'a'.repeat(298)}…`);
+                assert.strictEqual(quotes['as-b'], `${'b'.repeat(299)}…`);
+                // The text: quote A fits once trimmed and stays whole; quote B loses the whole bulb, not half of it.
+                assert.ok(textOf(reply).includes(`\n      this text: "${'a'.repeat(298)}${bulb}"\n`), textOf(reply));
+                assert.ok(textOf(reply).includes(`\n      this text: "${'b'.repeat(299)}…"\n`), textOf(reply));
+                assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(JSON.stringify(reply.data) + textOf(reply)), 'a lone high surrogate');
+            } finally {
+                handler.dispose();
+            }
+        });
+
+        test('knowledge_get says that a unit has read links, with the counts that knowledge_expand lists', async () => {
+            const handler = handlerOn(readFile);
+            try {
+                const hub = await handler.handleKnowledgeGet({ id: 'rl-hub' });
+                assert.strictEqual(textOf(hub), 'rl-hub · concept\nUnit rl-hub\n'
+                    + 'links read from the texts (knowledge_expand with the id lists them): details 1, builds_on 1, uses 1, about 1, see_also 1, example 1\n\ntext');
+                assert.ok(isToolReply(hub));
+                assert.deepStrictEqual(hub.data?.readLinks, { details: 1, builds_on: 1, uses: 1, about: 1, see_also: 1, example: 1 });
+                // A link that another unit gave counts too: knowledge_expand lists it.
+                assert.match(textOf(await handler.handleKnowledgeGet({ id: 'rl-about-01' })), /\nlinks read from the texts \(knowledge_expand with the id lists them\): details 1, about 1\n/);
+                // A unit with stated relations only, and an entity, get no such line.
+                const stated = await handler.handleKnowledgeGet({ id: 'rl-stated' });
+                assert.strictEqual(textOf(stated), 'rl-stated · rule\nUnit rl-stated\n\ntext');
+                assert.ok(isToolReply(stated) && stated.data?.readLinks === undefined);
+                assert.strictEqual(textOf(await handler.handleKnowledgeGet({ id: 'device:RL0' })), 'device:RL0 · device\nRL0');
+            } finally {
+                handler.dispose();
+            }
+        });
+
+        test('the browser gets the same order, no quotes, and a line style for every read relation', () => {
+            const one = new KnowledgeIndex(readFile);
+            try {
+                const detail = detailOf(one, 'device:RL0');
+                assert.deepStrictEqual(detail?.relations.slice(0, 3).map((relation) => relation.relation), ['applies_to', 'part_of', 'about']);
+                assert.ok(detail?.relations.every((relation) => !('quote' in relation)));
+                assert.deepStrictEqual(detailOf(one, 'rl-hub')?.relations.map((relation) => relation.relation),
+                    ['requires', 'details', 'builds_on', 'uses', 'about', 'see_also', 'example']);
+                const graph = graphAround(one, 'device:RL0', 1);
+                assert.ok(graph && graph.hidden > 0 && ['rl-stated', 'pack:RL::Pack'].every((id) => graph.nodes.some((node) => node.id === id)),
+                    'the graph draws the stated relations of a node that has more relations than it draws');
+            } finally {
+                one.close();
+            }
+            const page = knowledgePanelHtml('abc123');
+            for (const relation of READ_RELATIONS) {
+                assert.match(page, new RegExp(`\\.r-${relation} \\{ --rc: `), `a colour for ${relation}`);
+            }
+            assert.ok(page.includes(`${READ_RELATIONS.map((relation) => `.r-${relation}`).join(', ')} { --rs: dashed; --rd: 4 3; }`), 'every read relation is dashed');
+        });
+    });
+
     suite('wiring', () => {
         test('the knowledge ops are known ops of the pack-docs dispatch, and no documentation ops', () => {
             assert.deepStrictEqual([...KNOWLEDGE_OPS], ['handleKnowledgeSearch', 'handleKnowledgeGet', 'handleKnowledgeExpand']);
@@ -999,7 +1629,7 @@ suite('knowledge tools', () => {
             // What a skill's description did by itself has to be said: look the procedure up before the work, and first of all.
             assert.ok(text.startsWith('Knowledge first: before you start a CMSIS task'), text.slice(0, 80));
             assert.match(text, /call knowledge_search with the task's name in two or three words \(new project, board layer, HardFault\), read the procedure it finds with knowledge_get and follow it; do not work such a task from memory/);
-            assert.match(text, /route-project, route-bring-up, route-pack and route-debug/);
+            assert.match(text, /route-project, route-bring-up, route-pack, route-debug-description and route-debug, where the index has them/);
         });
 
         test('the components of a cbuild.yml are read from its component lines', () => {

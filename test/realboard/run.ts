@@ -24,7 +24,7 @@
 //   (b) If a test's estimate exceeds GLOBAL_CAP_MS, the test is skipped
 //       up front with a clear reason.
 //   (c) On any timeout the driver PAUSES, runs a diagnostic sweep
-//       (get_session_status / check_target_connection / get_fault_info),
+//       (get_session_status / check_target_connection / diagnose_fault),
 //       reports it, and then decides whether to continue or abort.
 //
 // Run:    npx tsx test/realboard/run.ts [path/to/realboard.config.json]
@@ -90,8 +90,8 @@ function buildTests(cfg: BoardConfig): TestCase[] {
         { name: 'get_debug_instructions (faults)', tool: 'get_debug_instructions', args: { topic: 'faults' }, estimatedMs: 500,
           validate: t => /CFSR/.test(t) || 'faults topic without CFSR' },
         { name: 'lookup_peripheral (no session)', tool: 'lookup_peripheral', estimatedMs: 2000 },
-        { name: 'lookup_register (no session)', tool: 'lookup_register', estimatedMs: 2000,
-          args: { peripheral: cfg.peripheralProbe.peripheral, register: cfg.peripheralProbe.register ?? '' } },
+        { name: 'lookup_peripheral, one register (no session)', tool: 'lookup_peripheral', estimatedMs: 2000,
+          args: { name: cfg.peripheralProbe.peripheral, ...(cfg.peripheralProbe.register ? { register: cfg.peripheralProbe.register } : {}) } },
         { name: 'get_session_status (idle)', tool: 'get_session_status',   estimatedMs: 500 },
         { name: 'check_target_connection (idle)', tool: 'check_target_connection', estimatedMs: 1000 },
 
@@ -129,7 +129,7 @@ function buildTests(cfg: BoardConfig): TestCase[] {
                 if (m) { ctx.capturedFrameId = parseInt(m[1], 10); }
             } },
         { name: 'get_variables_values', tool: 'get_variables_values', args: { scope: 'all' }, estimatedMs: 8000 },
-        { name: 'get_frame_variables', tool: 'get_frame_variables',
+        { name: 'get_variables_values (frameId)', tool: 'get_variables_values',
             args: (ctx => () => ({ frameId: ctx.capturedFrameId ?? 0 }))(undefined as unknown as Ctx),
             estimatedMs: 8000,
             skipIf: (ctx) => ctx.capturedFrameId === null ? 'no frameId captured from get_call_stack' : false },
@@ -144,7 +144,6 @@ function buildTests(cfg: BoardConfig): TestCase[] {
         { name: 'read_peripheral_register', tool: 'read_peripheral_register',
             args: () => ({ peripheral: cfg.peripheralProbe.peripheral, ...(cfg.peripheralProbe.register ? { register: cfg.peripheralProbe.register } : {}) }),
             estimatedMs: 15_000, softHintAfterMs: 8000 },
-        { name: 'get_fault_info', tool: 'get_fault_info', estimatedMs: 10_000 },
         { name: 'diagnose_fault', tool: 'diagnose_fault', estimatedMs: 20_000,
           validate: t => /=== (Fault diagnosis|No fault flags set) ===/.test(t) || 'no diagnosis header' },
 
@@ -170,8 +169,8 @@ function buildTests(cfg: BoardConfig): TestCase[] {
         { name: 'clear_all_breakpoints', tool: 'clear_all_breakpoints', estimatedMs: 1000 },
         { name: 'restart_debugging', tool: 'restart_debugging', estimatedMs: 30_000, softHintAfterMs: 15_000 },
 
-        // ── Phase 5: serial (UI passthrough only) ─────────────────────
-        { name: 'serial_open_monitor', tool: 'serial_open_monitor', estimatedMs: 1000 },
+        // ── Phase 5: serial (the port list and the owned port's state) ─
+        { name: 'serial_list_ports', tool: 'serial_list_ports', estimatedMs: 2000 },
 
         // ── Phase 6: teardown ─────────────────────────────────────────
         { name: 'stop_debugging', tool: 'stop_debugging', estimatedMs: 10_000,
@@ -226,7 +225,7 @@ function withTimeout<T>(label: string, ms: number, p: Promise<T>, softHintMs?: n
 }
 
 async function diagnose(client: Client): Promise<string> {
-    const probes = ['get_session_status', 'check_target_connection', 'get_fault_info'];
+    const probes = ['get_session_status', 'check_target_connection', 'diagnose_fault'];
     const out: string[] = [];
     for (const tool of probes) {
         try {

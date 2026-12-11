@@ -33,7 +33,7 @@ Notes for C and C++ programs on the host, through the C/C++ extension (`cppdbg`,
 - A raw address, or memory reinterpreted through a cast: `*(uint32_t *)0x20000100`, `((struct msg_hdr *)rx)->len`.
 - Registers: `$pc` and `$sp` everywhere, `$lr` and `$r0` on 32-bit Arm, `$x0` on AArch64, `$rip` on x86-64.
 - Hex: append `,x` (`status,x`); `cppdbg` and the CMSIS Debugger both accept it.
-- Out of scope in GDB: `'uart.c'::rx_count` for a static in another file, `parse::depth` for a static inside a function. For a caller's locals, take its `frameId` from `get_call_stack` and call `get_frame_variables`.
+- Out of scope in GDB: `'uart.c'::rx_count` for a static in another file, `parse::depth` for a static inside a function. For a caller's locals, take its `frameId` from `get_call_stack` and pass it to `get_variables_values`.
 - On GDB-based adapters a struct evaluates to `{...}` and an array to its length, like `[16]`. Ask for members and elements, or print the whole value: `-exec print cfg`, `-exec print/x *ptr@16` (16 elements behind `ptr`), `-exec x/16xb ptr` (raw bytes).
 - Assignments, `++` and calls change the program: `crc(buf, 4)` executes `crc`, on firmware on the target itself. Keep inspection free of side effects unless the change is the experiment.
 - On the CMSIS Debugger an expression GDB cannot evaluate comes back as `Error: could not evaluate expression`; `-exec print <expr>` reports GDB's own reason.

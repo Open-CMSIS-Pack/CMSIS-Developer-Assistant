@@ -157,7 +157,7 @@ export function renderPeripheralList(device: SvdDevice, options: { filter?: stri
     if (all.length > shown.length) {
         lines.push(`  … ${all.length - shown.length} more — narrow with filter (name prefix)`);
     }
-    lines.push('', 'Next: lookup_peripheral { name } for a register map, lookup_register { peripheral, register } for bit fields.');
+    lines.push('', 'Next: lookup_peripheral { name } for a register map, lookup_peripheral { name, register } for bit fields.');
     return lines.join('\n');
 }
 
@@ -185,7 +185,7 @@ export function renderPeripheral(p: SvdPeripheral, options: { filter?: string; m
     if (all.length > max) {
         lines.push(`  … ${all.length - max} more — narrow with filter (register name prefix)`);
     }
-    lines.push('', `Next: lookup_register { peripheral: '${p.name}', register } for bit fields; read_peripheral_register to read the target.`);
+    lines.push('', `Next: lookup_peripheral { name: '${p.name}', register } for bit fields; read_peripheral_register to read the target.`);
     return lines.join('\n');
 }
 
@@ -232,5 +232,5 @@ export function renderAddressHit(addr: number, hit: AddressHit | null, deviceNam
     const inside = hit.offsetInRegister ? ` (byte ${hit.offsetInRegister} of the register)` : '';
     return `${hex(addr)} = ${p.name}.${r.name}${inside} — offset ${hex(r.addressOffset, 3)} in ${p.name} @ ${hex(p.baseAddress)}` +
         `${r.description ? `: ${r.description}` : ''}\n` +
-        `Next: lookup_register { peripheral: '${p.name}', register: '${r.name}' } for the bit fields.`;
+        `Next: lookup_peripheral { name: '${p.name}', register: '${r.name}' } for the bit fields.`;
 }

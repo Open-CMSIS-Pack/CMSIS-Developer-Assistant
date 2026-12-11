@@ -1,0 +1,73 @@
+[?9001h[?1004h[?25l[2J[m[Hfirst screen begins]0;C:\Users\username\cda-vm-check2\node-v22.23.2-win-arm64\node.exe[?25h
+s1A-exact-other:abcdefghijabcdefghijabcdQNext begins with another character
+s1B-exact-same:abcdefghijabcdefghijabcdeQQ begins with the same character
+s1C-two-exact-1:abcdefghijabcdefghijabcd3s1C-two-exact-2:abcdefghijabcdefghijabcd3Using compiler: short after two
+s1D-twice:abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijaZshort after twice
+s1E-one-shorter:abcdefghijabcdefghijabcY
+short after one shorter
+s1F-one-longer:abcdefghijabcdefghijabcdefX
+short after one longer
+ordinary-long-1:abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabck
+filler 01
+filler 02
+filler 03
+filler 04
+filler 05
+filler 06
+filler 07
+filler 08
+filler 09
+filler 10
+filler 11
+filler 12
+filler 13
+filler 14
+filler 15
+filler 16
+filler 17
+filler 18
+filler 19
+filler 20
+filler 21
+filler 22
+filler 23
+filler 24
+filler 25
+filler 26
+filler 27
+filler 28
+filler 29
+filler 30
+filler 31
+filler 32
+filler 33
+filler 34
+ordinary-long-2:abcdefghijabcdefghijabcde
+[29;41Hefghijabcdefghijabcdefghijabcdefghijabcdef
+[29;41Hfghijabcdm
+s2A-exact-other:abcdefghijabcdefghijabcdQ
+[29;41HQ
+Next begins with another character
+s2B-exact-same:abcdefghijabcdefghijabcdeQ
+[29;41HQ
+Q begins with the same character
+s2C-two-exact-1:abcdefghijabcdefghijabcd3
+[29;41H3
+s2C-two-exact-2:abcdefghijabcdefghijabcd3
+[29;41H3
+Using compiler: short after two
+s2D-twice:abcdefghijabcdefghijabcdefghija
+[29;41HabcdefghijabcdefghijabcdefghijabcdefghijaZ
+[29;41HZ
+short after twice
+s2E-one-shorter:abcdefghijabcdefghijabcY
+short after one shorter
+s2F-one-longer:abcdefghijabcdefghijabcdef
+[29;41HfX
+short after one longer
+ordinary-long-3:abcdefghijabcdefghijabcde
+[29;41Hefghijabcdefghijabcdefghijabcdefghijabcdef
+[29;41Hfghijabcdefghijabcdefghijabcdefghijabcdefg
+[29;41Hghijabcdefghijabcdefghijabcdefghijabcdefgh
+[29;41Hhijabn
+end of stand-in

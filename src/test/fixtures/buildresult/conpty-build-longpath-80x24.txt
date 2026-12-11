@@ -1,0 +1,75 @@
+[?9001h[?1004h[?25l[2J[m[HC:/Users/username/cda-vm-raw/q3-straddle-folder-32-chars-xxxx/blinky/Blinky.csolution.yml -[1C]0;c:\Users\username\.vscode\extensions\arm.cmsis-csolution-1.74.0-win32-arm64\tools\cmsis-toolbox\bin\cbuild.exe[?25hwarning csolution: solution created for unknown tool: ARM::V2M_MPS3_SSE_300_BSP@1.5.0
+warning csolution: 'compiler' setting in cdefault.yml will be deprecated in CMSIS-Toolbox 3.0.0
+warning csolution: customization of intermediate directory 'intdir' is ignored by the cbuild2cmake backend
+warning csolution: customization of intermediate directory 'intdir' is ignored by the cbuild2cmake backend
+warning csolution: file 'C:/Users/username/cda-vm-raw/q3-straddle-folder-32-chars-xxxx/blinky/.cmsis/Blinky+MPS3.dbgconf' not found; use --update-rte
++------------------------------------------
+(1/1) Building context: "Blinky.Debug+MPS3"
+CMake 4.2.1 or newer is recommended for CMSIS-Toolbox. You are using CMake 3.31.12.
+warning cbuild: use Ninja 1.11.1 or higher for less verbose output
+Using GCC V13.3.1 compiler, from: 'c:/Users/username/.vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/bin'
+[?25l[2J[H[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[H]0;c:\Users\username\.vcpkg\artifacts\fd3d78d7\tools.kitware.cmake\3.31.12\bin\cmake.exe[?25h[?25l[0/11] Creating directories for 'Blinky.Debug+MPS3'                             [H[?25h[?25l[1/11] No download step for 'Blinky.Debug+MPS3'                                 [H[?25h[?25l[2/11] No update step for 'Blinky.Debug+MPS3'                                   [H[?25h[?25l[3/11] No patch step for 'Blinky.Debug+MPS3'                                    [H[?25h[?25l[4/11] Performing configure step for 'Blinky.Debug+MPS3'                        [H[?25h[?25l[5/11] Performing configure step for 'Blinky.Debug+MPS3'                        [H[?25h[5/11] Performing build step for 'Blinky.Debug+MPS3'[K
+[38;5;12mBuilding CMake target 'Blinky.Debug+MPS3'[m
+Using compiler: GCC V13.3.1
+[0/16] Building C object CMakeFiles/Gr...-chars-xxxx/blinky/Blinky/Blinky.c.obj [4;1H[0/16] Building C object CMakeFiles/Gr...linky/Blinky/API/Source/led_port.c.obj [4;1H[0/16] Building C object CMakeFiles/AR...0.0/source/gcc/retarget_syscalls.c.obj [4;1H[?25l[?25l[?25l[?25l[?25l[?25l[?25l[1/16] Building C object CMakeFiles/Gr...32-chars-xxxx/blinky/Blinky/main.c.obj [31m
+FAILED: [mCMakeFiles/Group_Main.dir/C_/Users/username/cda-vm-raw/q3-straddle-folder-32-chars-xxxx/blinky/Blinky/main.c.obj 
+c:\Users\username\.vcpkg\artifacts\fd3d78d7\compilers.arm.arm.none.eabi.gcc\13.3.1\bin\arm-none-eabi-gcc.exe -D_RTE_ -IC:/Users/username/cda-vm-raw/q3-straddle-folder-32-chars-xxxx/blinky/Blinky/RTE/_Debug_MPS3 -IC:/Users/username/cda-vm-raw/q3-straddle-folder-32-chars-xxxx/blinky/Blinky/RTE/Device/SSE-300-MPS3 -IC:/Users/username/AppData/Local/Arm/Packs/ARM/CMSIS-Compiler/2.0.0/include -IC:/Users/username/AppData/Local/Arm/Packs/ARM/CMSIS/6.0.0/CMSIS/Core/Include -IC:/Users/username/AppData/Local/Arm/Packs/ARM/CMSIS/6.0.0/CMSIS/Driver/Include -IC:/Users/username/AppData/Local/Arm/Packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Board/Device_Definition -IC:/Users/username/AppData/Local/Arm/Packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Board/Platform -IC:/Users/username/AppData/Local/Arm/Packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/CMSIS_Driver -IC:/Users/username/AppData/Local/Arm/Packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/CMSIS_Driver/Config -IC:/Users/username/AppData/Local/Arm/Packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Device/Include -IC:/Users/username/cda-vm-raw/q3-straddle-folder-32-chars-xxxx/blinky/Blinky/API/Include -isystem C:/Users/username/.vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/lib/gcc/arm-none-eabi/13.3.1/include -isystem C:/Users/username/.vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/lib/gcc/arm-none-eabi/13.3.1/include-fixed -isystem C:/Users/username/.vcpkg/artifacts/fd3d78d7/compilers.arm.arm.non[24;1H
+[23;80Hne.eabi.gcc/13.3.1/arm-none-eabi/include -mcpu=cortex-m55 -mfloat-abi=hard -std=g[24;1H[?25h
+[23;80Hgnu11 -masm-syntax-unified -fomit-frame-pointer -fdiagnostics-color=always -g3 -O[24;1H[?25h
+[23;80HO0 -MD -MT CMakeFiles/Group_Main.dir/C_/Users/username/cda-vm-raw/q3-straddle-fol[24;1H[?25h
+[23;80Hlder-32-chars-xxxx/blinky/Blinky/main.c.obj -MF CMakeFiles\Group_Main.dir\C_\User[24;1H[?25h
+[23;80Hrs\username\cda-vm-raw\q3-straddle-folder-32-chars-xxxx\blinky\Blinky\main.c.obj.[24;1H[?25h
+[23;80H.d -o CMakeFiles/Group_Main.dir/C_/Users/username/cda-vm-raw/q3-straddle-folder-3[24;1H[?25h
+[23;80H32-chars-xxxx/blinky/Blinky/main.c.obj -c C:/Users/username/cda-vm-raw/q3-straddl[24;1H[?25h[?25l
+[23;80Hle-folder-32-chars-xxxx/blinky/Blinky/main.c[?25h[?25l
+[1mC:/Users/username/cda-vm-raw/q3-straddle-folder-32-chars-xxxx/blinky/Blinky/main[24;1H[22m
+[1m[23;80Hn.c:34:24:[22m [31m[1merror: [mexpected expression before '[1m;[22m' token[K[?25h
+   34 | int vm_check_planted = [31m[1m;[m[K
+      |[31m[1m[24C^[m[K
+[4/16] Building C object CMakeFiles/Gr...linky/Blinky/API/Source/led_port.c.obj [24;1H[5/16] Building C object CMakeFiles/AR...0.0/source/gcc/retarget_syscalls.c.obj [24;1H[6/16] Building C object CMakeFiles/AR.../1.5.0/CMSIS_Driver/Driver_USART.c.obj [24;1H
+ninja: build stopped: subcommand failed.[?25l[?25l[?25l[?25l[?25l[?25l[?25l
+[31mFAILED: [mBlinky.Debug+MPS3/src/Blinky.Debug+MPS3-stamp/Blinky.Debug+MPS3-build C:[24;1H
+[23;80H:/Users/username/cda-vm-raw/q3-straddle-folder-32-chars-xxxx/blinky/build/MPS3/GC[24;1H[?25h
+[23;80HCC/Debug/Blinky/outdir/Blinky.elf C:/Users/username/cda-vm-raw/q3-straddle-folder[24;1H[?25h
+[23;80Hr-32-chars-xxxx/blinky/build/MPS3/GCC/Debug/Blinky/outdir/compile_commands.json C[24;1H[?25h
+[23;80HC:/Users/username/cda-vm-raw/q3-straddle-folder-32-chars-xxxx/blinky/build/MPS3/G[24;1H[?25h
+[23;80HGCC/Debug/Blinky/outdir/compile_macros_c.h C:/Users/username/cda-vm-raw/q3-stradd[24;1H[?25h
+[23;80Hdle-folder-32-chars-xxxx/blinky/build/MPS3/GCC/Debug/Blinky/outdir/compile_macros[24;1H[?25h
+[23;80Hs_cxx.h C:/Users/username/cda-vm-raw/q3-straddle-folder-32-chars-xxxx/blinky/tmp/[24;1H[?25h[?25l[?25l[?25l[?25l[?25l[?25l[?25l[?25l
+[23;80H/MPS3/default/Blinky.Debug+MPS3/src/Blinky.Debug+MPS3-stamp/Blinky.Debug+MPS3-bui[24;1H[?25h
+[23;80Hild[?25h
+C:\WINDOWS\system32\cmd.exe /C "cd /D C:\Users\username\cda-vm-raw\q3-straddle-f[24;1H
+[23;80Hfolder-32-chars-xxxx\blinky\tmp\MPS3\default\1 && C:\Users\username\.vcpkg\artifa[24;1H[?25h
+[23;80Hacts\fd3d78d7\tools.kitware.cmake\3.31.12\bin\cmake.exe -E cmake_echo_color --blu[24;1H[?25h
+[23;80Hue --bold "Building CMake target 'Blinky.Debug+MPS3'" && C:\Users\username\.vcpkg[24;1H[?25h
+[23;80Hg\artifacts\fd3d78d7\tools.kitware.cmake\3.31.12\bin\cmake.exe -E echo "Using com[24;1H[?25h
+[23;80Hmpiler: GCC V13.3.1" && C:\Users\username\.vcpkg\artifacts\fd3d78d7\tools.kitware[24;1H[?25h
+[23;80He.cmake\3.31.12\bin\cmake.exe --build C:/Users/username/cda-vm-raw/q3-straddle-fo[24;1H[?25h[?25l
+[23;80Holder-32-chars-xxxx/blinky/tmp/MPS3/default/1"[?25h
+ninja: build stopped: subcommand failed.
++------------------------------------------------------------
+Build summary: 0 succeeded, 1 failed - Time Elapsed: 00:00:01
++============================================================

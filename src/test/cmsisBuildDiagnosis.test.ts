@@ -1310,6 +1310,22 @@ suite('build diagnosis (#15)', () => {
             assert.ok(fs.readFileSync(logOfTarget(w, 'MPS3'), 'utf8').includes('cbuild exit code 1.\n'));
         });
 
+        test('on a Windows host the output is a pseudoconsole\'s: its breaks are joined; on Linux and macOS the same bytes are cleaned as before', async () => {
+            const lines = async (platform: NodeJS.Platform): Promise<string[]> => {
+                const w = make();
+                (w.host as { platform: NodeJS.Platform }).platform = platform;
+                const capture = capturing(w);
+                const done = await diagnosed(w, captured(w, capture, 1, { exitCode: 1, output: output('conpty-build-longpath-80x30') }).id);
+                return (done.diagnosis?.errors ?? []).map((e) => `${e.file}:${e.line}:${e.column} ${e.message}`);
+            };
+            const windows = await lines('win32');
+            assert.strictEqual(windows.length, 1, windows.join('\n'));
+            assert.match(windows[0], /\/Blinky\/main\.c:34:24 expected expression before ';' token$/);
+            for (const platform of ['linux', 'darwin'] as const) {
+                assert.deepStrictEqual(await lines(platform), ['n.c:34:24 expected expression before \';\' token'], `${platform}: the cut file name of the base`);
+            }
+        });
+
         test('a linker error is read from the output as well', async () => {
             const w = make();
             const capture = capturing(w);

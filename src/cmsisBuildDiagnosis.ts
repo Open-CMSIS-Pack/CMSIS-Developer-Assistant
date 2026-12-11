@@ -108,7 +108,8 @@
  * warnings of the output; another code is the failure, with the error lines
  * of the output; no exit code (a build skipped as a duplicate of a queued
  * one, or stopped) is never a success. The output of a build or rebuild
- * is written, control sequences removed, to
+ * is written, control sequences removed (on a Windows host the
+ * pseudoconsole's terminal breaks joined first), to
  * `<solutionDir>/out/cmsis-developer-assistant/build-<target set>.log`,
  * which `get_build_diagnostics` reads; the solution and the target set are
  * asked for together when the task starts, since the active ones can change
@@ -776,7 +777,8 @@ export class BuildDiagnosisRunner {
             return this.checkClean(await snapshot, true);
         }
         const place = await entry.place;
-        const text = cleanBuildOutput(result.output);
+        // CMSIS Solution runs in this extension host: on Windows its pseudo-terminal is a pseudoconsole.
+        const text = cleanBuildOutput(result.output, this.host.platform === 'win32');
         // A clean keeps the log of the build before it; so does a build whose place is not known.
         const logFile = cleans || !place ? undefined : this.writeLog(place, decided, exitCode, text);
         const summary = parseBuildLog(text, logFile ?? 'build output');

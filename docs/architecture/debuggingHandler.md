@@ -1079,8 +1079,15 @@ removed (`cleanBuildOutput` in `src/core/buildResult.ts`), is written to
 folder, where `get_build_diagnostics` finds it; a clean leaves that file
 alone. A line the build printed twice stays twice, since the count of a
 diagnostic is read from the log; only the states a bare CR redrew unchanged
-are dropped. A build never writes over the log of a build that started
-after it (a result or a place that came late): it then names no log, and
+are dropped. On Windows the terminal is a pseudoconsole, which sends what
+its screen shows rather than the tools' bytes: the rows it broke at the
+screen's width are joined again first, and the spaces it sent as cursor
+moves put back, so that an error line keeps its whole file name. This
+depends on the producer, not on what the output holds: the runner asks for
+it only when the host's platform (`platform` of the `DiagnosisHost`) is
+Windows, since CMSIS Solution runs in the same extension host and so its
+pseudo-terminal is the host's; any other output is cleaned as before. A
+build never writes over the log of a build that started after it (a result or a place that came late): it then names no log, and
 its lines still come from its output. The solution's `out/` folder holds
 the logs of every target, so the build-artefact tools take the captured log
 of the target they resolved (`isResultLogOf`), never a newer one of another

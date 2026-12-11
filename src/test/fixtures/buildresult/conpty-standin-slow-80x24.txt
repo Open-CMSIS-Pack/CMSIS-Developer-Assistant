@@ -1,0 +1,89 @@
+[?9001h[?1004h[?25l[2J[m[HC:/Users/username/cda-vm-check3/blinky/B]0;C:\Users\username\cda-vm-check2\node-v22.23.2-win-arm64\node.exe[?25hlinky/main.c:34:24: error: expected expression before ';' token
+/home/username/vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/bin/arm-none-eabi-gcc -D_RTE_ -I/home/username/cda-vm-check2/blinky/Blinky/RTE/_Debug_MPS3 -I/home/username/cda-vm-check2/blinky/Blinky/RTE/Device/SSE-300-MPS3 -I/home/username/.cache/arm/packs/ARM/CMSIS-Compiler/2.0.0/include -I/home/username/.cache/arm/packs/ARM/CMSIS/6.0.0/CMSIS/Core/Include -I/home/username/.cache/arm/packs/ARM/CMSIS/6.0.0/CMSIS/Driver/Include -I/home/username/.cache/arm/packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Board/Device_Definition -I/home/username/.cache/arm/packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Board/Platform -I/home/username/.cache/arm/packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/CMSIS_Driver -I/home/username/.cache/arm/packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/CMSIS_Driver/Config -I/home/username/.cache/arm/packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Device/Include -I/home/username/cda-vm-check2/blinky/Blinky/API/Include -isystem /home/username/vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/lib/gcc/arm-none-eabi/13.3.1/include -isystem /home/username/vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/lib/gcc/arm-none-eabi/13.3.1/include-fixed -isystem /home/username/vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/arm-none-eabi/include -mcpu=cortex-m55 -mfloat-abi=hard -std=gnu11 -masm-syntax-unified -fomit-frame-pointer -fdiagnostics-color=always -g3 -O0 -MD -MT CMakeFiles/Group_Main.dir/home/username/cda-vm-check2/blinky/Blinky/main.c.obj -MF CMakeFiles/Group_Main.dir/home/username/cda-vm-check2/blinky/Blinky/main.c.obj.d -o CMakeFiles/Group_Main.dir/home/username/cda-vm-check2/blinky/Blinky/main.c.obj -c /home/username/cda-vm-check2/blinky/Blinky/main.c
+/home/username/vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/b
+[23;80Hbin/arm-none-eabi-gcc -D_RTE_ -I/home/username/cda-vm-check2/blinky/Blinky/RTE/_D
+[23;80HDebug_MPS3 -I/home/username/cda-vm-check2/blinky/Blinky/RTE/Device/SSE-300-MPS3 -
+[23;80H-I/home/username/.cache/arm/packs/ARM/CMSIS-Compiler/2.0.0/include -I/home/userna
+[23;80Hame/.cache/arm/packs/ARM/CMSIS/6.0.0/CMSIS/Core/Include -I/home/username/.cache/a
+[23;80Harm/packs/ARM/CMSIS/6.0.0/CMSIS/Driver/Include -I/home/username/.cache/arm/packs/
+[23;80H/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Board/Device_Definition -I/home/username/.cache/a
+[23;80Harm/packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Board/Platform -I/home/username/.cache/a
+[23;80Harm/packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/CMSIS_Driver -I/home/username/.cache/arm
+[23;80Hm/packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/CMSIS_Driver/Config -I/home/username/.cach
+[23;80Hhe/arm/packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Device/Include -I/home/username/cda-v
+[23;80Hvm-check2/blinky/Blinky/API/Include -isystem /home/username/vcpkg/artifacts/fd3d7
+[23;80H78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/lib/gcc/arm-none-eabi/13.3.1/include 
+[23;80H -isystem /home/username/vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc
+[23;80Hc/13.3.1/lib/gcc/arm-none-eabi/13.3.1/include-fixed -isystem /home/username/vcpkg
+[23;80Hg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/arm-none-eabi/include
+[23;80He -mcpu=cortex-m55 -mfloat-abi=hard -std=gnu11 -masm-syntax-unified -fomit-frame-
+[23;80H-pointer -fdiagnostics-color=always -g3 -O0 -MD -MT CMakeFiles/Group_Main.dir/hom
+[23;80Hme/username/cda-vm-check2/blinky/Blinky/main.c.obj -MF CMakeFiles/Group_Main.dir/
+[23;80H/home/username/cda-vm-check2/blinky/Blinky/main.c.obj.d -o CMakeFiles/Group_Main.
+[23;80H.dir/home/username/cda-vm-check2/blinky/Blinky/main.c.obj -c /home/username/cda-v
+[23;80Hvm-check2/blinky/Blinky/main.c FAILED: Blinky.Debug+MPS3/src/Blinky.Debug+MPS3-st
+[23;80Htamp/Blinky.Debug+MPS3-build /home/username/cda-vm-check2/blinky/build/MPS3/GCC/D
+[23;80HDebug/Blinky/outdir/Blinky.elf /home/username/cda-vm-check2/blinky/build/MPS3/GCC
+[23;80HC/Debug/Blinky/outdir/compile_commands.json /home/username/cda-vm-check2/blinky/b
+[23;80Hbuild/MPS3/GCC/Debug/Blinky/outdir/compile_macros_c.h /home/username/cda-vm-check
+[23;80Hk2/blinky/build/MPS3/GCC/Debug/Blinky/outdir/compile_macros_cxx.h /home/username/
+[23;80H/cda-vm-check2/blinky/tmp/MPS3/default/Blinky.Debug+MPS3/src/Blinky.Debug+MPS3-st
+[23;80Htamp/Blinky.Debug+MPS3-build cd /home/username/cda-vm-check2/blinky/tmp/MPS3/defa
+[23;80Hault/1 && /home/username/vcpkg/artifacts/fd3d78d7/tools.kitware.cmake/3.31.5/bin/
+[23;80H/cmake -E cmake_echo_color --blue --bold "Building CMake target 'Blinky.Debug+MPS
+[23;80HS3'" && /home/username/vcpkg/artifacts/fd3d78d7/tools.kitware.cmake/3.31.5/bin/cm
+[23;80Hmake -E echo "Using compiler: GCC V13.3.1" && /home/username/vcpkg/artifacts/fd3d
+[23;80Hd78d7/tools.kitware.cmake/3.31.5/bin/cmake --build /home/username/cda-vm-check2/b
+[23;80Hblinky/tmp/MPS3/default/1
+C:/Users/username/cda-vm-raw/blinky/Blinky.csolution.yml - warning csolution: so
+[23;80Holution created for unknown tool: ARM::V2M_MPS3_SSE_300_BSP@1.5.0
+short line 01
+short line 02
+short line 03
+short line 04
+short line 05
+short line 06
+short line 07
+short line 08
+short line 09
+short line 10
+short line 11
+short line 12
+short line 13
+short line 14
+short line 15
+short line 16
+short line 17
+short line 18
+short line 19
+short line 20
+short line 21
+short line 22
+short line 23
+short line 24
+short line 25
+short line 26
+short line 27
+short line 28
+short line 29
+short line 30
+short line 31
+short line 32
+short line 33
+short line 34
+short line 35
+short line 36
+short line 37
+short line 38
+short line 39
+short line 40
+eighty:abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabQ[24;1H
+Q begins with the same character as the end of the line before
+seventynine:0123456789012345678901234567890123456789012345678901234567890123456[24;1H
+eightyone:0123456789012345678901234567890123456789012345678901234567890123456789
+[23;80H90
+spaces: a    b[8Cc
+trailing spaces follow:
+
+after an empty line
+end of stand-in

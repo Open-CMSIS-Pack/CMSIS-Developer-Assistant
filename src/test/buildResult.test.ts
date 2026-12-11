@@ -168,3 +168,234 @@ suite('captured build result (#140)', () => {
         assert.strictEqual(isResultLogOf('/w/Blinky/out/build-FVP.log', 'NUCLEO-F756ZG'), undefined, 'a log elsewhere');
     });
 });
+
+/**
+ * `cleanBuildOutput` as it was before the restoration of a pseudoconsole's
+ * stream (0a0cbb28), kept here so that a test can show by comparison that
+ * an output not said to be a Windows host's takes exactly that path.
+ */
+function baseCleanBuildOutput(output: string): string {
+    const lines: string[] = [];
+    let text = output;
+    if (text.length > RESULT_OUTPUT_MAX_CHARS) {
+        const tail = text.slice(text.length - RESULT_OUTPUT_MAX_CHARS);
+        const lineStart = tail.indexOf('\n');
+        text = tail.slice(lineStart + 1);
+        lines.push(RESULT_OUTPUT_CUT);
+    }
+    for (const raw of text.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').split(/\r*\n/)) {
+        const states = raw.split('\r').map((state) => state.trimEnd()).filter((state) => state.length > 0);
+        if (states.length === 0) {
+            if (raw.length === 0) {
+                lines.push('');
+            }
+            continue;
+        }
+        let previous: string | undefined;
+        for (const state of states) {
+            if (state !== previous) {
+                lines.push(state);
+            }
+            previous = state;
+        }
+    }
+    while (lines.length > 0 && lines[lines.length - 1] === '') {
+        lines.pop();
+    }
+    return lines.length > 0 ? `${lines.join('\n')}\n` : '';
+}
+
+/**
+ * The output of a build in a Windows pseudoconsole (ConPTY), captured on
+ * Windows 11 with CMSIS Solution 1.74.0 on 2026-12-07 through the
+ * pseudo-terminal of its node-pty copy; the account name in every path is
+ * replaced by `username`, of the same length, so that every break stays in
+ * its column. The stand-in streams are a file of known lines typed at
+ * 80 x 24, 81 x 24 and 120 x 30, and written in pieces at 80 x 24; the build
+ * streams are a failing Blinky at 80 x 24, and a copy whose path is as long
+ * as the one that returned `n.c:34:24` at 80 x 24 and 80 x 30, each with the
+ * output of the same build through pipes. Captured on 2026-12-08 at
+ * 41 x 30: a stand-in of 65 known lines written line by line, its CR LF
+ * 30 ms after each line, and a build of such a copy with its pipe output.
+ */
+suite('captured build result on a Windows pseudoconsole', () => {
+    /** The output as the captured result of a build on a Windows host. */
+    const windows = (output: string): string => cleanBuildOutput(output, true);
+    const known = (text: string): string[] => {
+        const lines = text.split('\n').map((line) => line.trimEnd());
+        while (lines.length > 0 && lines[lines.length - 1] === '') {
+            lines.pop();
+        }
+        return lines;
+    };
+    // ninja writes its status lines differently to a terminal and to a pipe: they are compared apart.
+    const NINJA_STATUS = /^\[\d+\/\d+\] /;
+    const withoutStatus = (lines: string[]): string[] => lines.filter((line) => !NINJA_STATUS.test(line));
+    const cleaned = (name: string): string[] => known(windows(captured(name)));
+    const pipeCleaned = (name: string): string[] => known(cleanBuildOutput(captured(name)));
+
+    test('the fixtures are the pseudoconsole stream: terminal breaks, cursor-forward spaces, a clear screen', () => {
+        const raw = captured('conpty-build-longpath-80x30');
+        assert.ok(raw.includes('main\x1b[30;1H\x1b[22m\n\x1b[1m\x1b[29;80Hn.c:34:24:'), 'the break inside main.c, byte for byte');
+        assert.ok(raw.includes('Blinky.csolution.yml -\x1b[1C\x1b]0;') && raw.includes('\x1b[24C^'), 'spaces as cursor-forward');
+        assert.ok(raw.includes('\x1b[2J\x1b[H\x1b[K\r\n'), 'a clear screen and its repaint');
+    });
+
+    test('the stand-in streams come back as the lines that were typed, at every size and when written in pieces', () => {
+        const typed = known(captured('conpty-standin-lines'));
+        assert.strictEqual(typed.length, 53);
+        for (const name of ['conpty-standin-80x24', 'conpty-standin-81x24', 'conpty-standin-120x30', 'conpty-standin-slow-80x24']) {
+            assert.deepStrictEqual(cleaned(name), typed, name);
+        }
+    });
+
+    test('the build streams come back as the lines the build wrote through pipes, and each status of ninja on a line of its own', () => {
+        for (const [name, pipe] of [
+            ['conpty-build-80x24', 'conpty-build-pipe'],
+            ['conpty-build-longpath-80x24', 'conpty-build-longpath-pipe'],
+            ['conpty-build-longpath-80x30', 'conpty-build-longpath-pipe'],
+        ]) {
+            const lines = cleaned(name);
+            assert.deepStrictEqual(withoutStatus(lines), withoutStatus(pipeCleaned(pipe)), name);
+            const status = lines.filter((line) => /\[\d+\/\d+\] /.test(line));
+            assert.ok(status.length >= 10, `${name}: ${status.length} status lines`);
+            for (const line of status) {
+                assert.match(line, /^\[\d+\/\d+\] (?:Creating|No |Performing|Building)/, `${name}: a status alone on its line`);
+                assert.strictEqual(line.match(/\[\d+\/\d+\] /g)?.length, 1, `${name}: no status glued to another: ${line}`);
+            }
+        }
+    });
+
+    test('the log parser finds the error with its whole file name and the csolution warning of the long path', () => {
+        const summary = parseBuildLog(windows(captured('conpty-build-longpath-80x30')), 'b.log');
+        const errors = summary.diagnostics.filter((d) => d.severity === 'error');
+        assert.strictEqual(errors.length, 1);
+        assert.ok(errors[0].file?.endsWith('/Blinky/main.c'), errors[0].file);
+        assert.deepStrictEqual([errors[0].line, errors[0].col, errors[0].message], [34, 24, 'expected expression before \';\' token']);
+        assert.ok(summary.diagnostics.some((d) => d.severity === 'warning' && d.file?.endsWith('/Blinky.csolution.yml')
+            && d.message === 'solution created for unknown tool: ARM::V2M_MPS3_SSE_300_BSP@1.5.0'), 'the warning after ` - `');
+    });
+
+    test('an output without the marks of a pseudoconsole takes the path it always took (the fixtures of #140 hold none)', () => {
+        for (const name of ['build-error', 'build-link-error', 'build-noop', 'build-warning', 'clean', 'rebuild-ok', 'rebuild-stopped-command', 'rebuild-stopped-terminate']) {
+            assert.ok(!/\x1b\[(?:\d*(?:;\d*)?[HC]|2J)/.test(captured(name)), name);
+        }
+    });
+
+    test('a mark that does not check out is a line end: rows of another width, or no repeat (constructed)', () => {
+        const row = 'x'.repeat(79);
+        assert.strictEqual(windows(`\x1b[2J\x1b[H${row}\r\n\x1b[23;80Hxmore\r\n`), `${row}\nxmore\n`, '79 characters are no whole row of 80');
+        assert.strictEqual(windows(`\x1b[2J\x1b[H${row}x\r\n\x1b[23;80Hymore\r\n`), `${row}x\nymore\n`, 'the next character does not repeat the last');
+        assert.strictEqual(windows(`\x1b[2J\x1b[H${row}x\x1b[24;1H\nxmore\r\n`), `${row}x\nxmore\n`, 'a line of exactly 80 and one that begins with its last character');
+        assert.strictEqual(windows(`\x1b[2J\x1b[H${row}x\r\n\x1b[23;80H\x1b[31mxmore\r\n`), `${row}xmore\n`, 'colour between the move and the repeat');
+    });
+
+    test('a terminal resized during a build: each break is judged by its own width (constructed; no resize was captured)', () => {
+        const a = 'a'.repeat(80);
+        const b = 'b'.repeat(100);
+        const stream = `\x1b[2J\x1b[H${a}\r\n\x1b[23;80Ha${a}\r\n`
+            + `${a}\r\n\x1b[29;100Hacut\r\n`
+            + `${b}\r\n\x1b[29;100Hbjoined\r\n`;
+        assert.strictEqual(windows(stream), `${a}${a}\n${a}\nacut\n${b}joined\n`, 'a line that spans the resize stays cut; one after it is joined');
+    });
+
+    test('a cursor-forward is spaces on a fresh part of a row, and keeps what a CR left there (constructed)', () => {
+        assert.strictEqual(windows('\x1b[2J\x1b[Ha\x1b[3Cb\r\n'), 'a   b\n');
+        assert.strictEqual(windows('\x1b[2J\x1b[Hprogress 10%\r\x1b[9C20%\r\n'), 'progress 10%\nprogress 20%\n', 'no character removed or doubled');
+        assert.strictEqual(windows('\x1b[2J\x1b[Hab\r\x1b[5Cc\r\n'), 'ab\nab   c\n', 'past the old text: spaces');
+        assert.strictEqual(windows('\x1b[2J\x1b[Habc\x1b[4;1H\x1b[2Cx\r\n'), 'abc\n  x\n', 'after a move to column 1 the row is not known: spaces');
+    });
+
+    test('an output of a pseudoconsole cut at 16 MB right after a break starts with the rest of that row, as before', () => {
+        const long = `\x1b[2J\x1b[H${'z'.repeat(RESULT_OUTPUT_MAX_CHARS + 10)}\x1b[30;1H\n\x1b[29;80Hn.c:34:24: error: x\r\nBuild summary: 0 succeeded, 1 failed\r\n`;
+        assert.strictEqual(windows(long), `${RESULT_OUTPUT_CUT}\nn.c:34:24: error: x\nBuild summary: 0 succeeded, 1 failed\n`);
+    });
+
+    test('a long run of CRs and colours in a pseudoconsole stream is read once (constructed)', () => {
+        const run = `\x1b[2J\x1b[Hx${'\r\x1b[m'.repeat(1_000_000)}y\r\n`;
+        assert.strictEqual(windows(run), 'x\ny\n');
+    });
+
+    test('a stopped build in a pseudoconsole still ends in ^C', () => {
+        const stopped = '\x1b[2J\x1b[H[1/2] Building C object a.c.obj\x1b[4;1H[2/2] Building C object b.c.obj\x1b[4;1H^C\r\n';
+        assert.strictEqual(windows(stopped), '[1/2] Building C object a.c.obj\n[2/2] Building C object b.c.obj\n^C\n');
+    });
+
+    test('at 41 columns, written line by line: right wherever the stream holds a line end; joined where the pseudoconsole sent none', () => {
+        const typed = known(captured('conpty-standin-41-lines'));
+        assert.strictEqual(typed.length, 65);
+        // In the first screen a line of exactly 41 characters whose CR LF came 30 ms after it arrives without any
+        // byte for its line end: no reader of the stream can split these, so the joined text is pinned, not a goal.
+        const lost = [typed[1] + typed[2], typed[3] + typed[4], typed[5] + typed[6] + typed[7], typed[8] + typed[9]];
+        assert.deepStrictEqual(cleaned('conpty-standin-41x30-line-by-line'), [typed[0], ...lost, ...typed.slice(10)]);
+        assert.ok(lost.every((line) => line.startsWith('s1')), lost.join('\n'));
+        // After the screen is full the same late line end comes as a break marker and then a real line end.
+        for (const name of ['s2A-exact-other', 's2B-exact-same', 's2C-two-exact-1', 's2C-two-exact-2', 's2D-twice']) {
+            assert.ok(typed.some((line) => line.startsWith(name)), name);
+        }
+    });
+
+    test('a real build at 41 columns: every line but the one pair the pseudoconsole joined, and the error with its whole file name', () => {
+        const pipe = withoutStatus(pipeCleaned('conpty-build-41-pipe'));
+        const at = pipe.indexOf('Building CMake target \'Blinky.Debug+MPS3\'');
+        assert.ok(at > 0 && pipe[at + 1] === 'Using compiler: GCC V13.3.1');
+        const expected = [...pipe.slice(0, at), pipe[at] + pipe[at + 1], ...pipe.slice(at + 2)];
+        assert.deepStrictEqual(withoutStatus(cleaned('conpty-build-41x30')), expected);
+        assert.strictEqual(pipe.length - 2, 22, 'the other 22 of 24 lines are equal');
+        const errors = parseBuildLog(windows(captured('conpty-build-41x30')), 'b.log').diagnostics.filter((d) => d.severity === 'error');
+        assert.strictEqual(errors.length, 1);
+        assert.ok(errors[0].file?.endsWith('/Blinky/main.c'), errors[0].file);
+        assert.deepStrictEqual([errors[0].line, errors[0].col], [34, 24]);
+    });
+
+    test('a stream with these marks that is not the result of a Windows host is cleaned as before, character for character', () => {
+        const inputs = [
+            'wait\r\x1b[K\x1b[2Cerror cbuild: bad\r\n',
+            '\x1b[2J\x1b[H\nok\n',
+            '\x1b[2J\x1b[Hmake\r\n\x1b[2;4Herror cbuild: bad\r\n',
+            `${'\x1b[1024C'.repeat(1000)}\rOK\r\n`,
+            'building\r\x1b[2Kok\x1b[3C\r\n',
+            '界  x\rAB\x1b[2C\x1b[K\r\n',
+            '100%\r\x1b[2;1HOK\x1b[2C\x1b[K\r\n',
+            'abcdef\rX\r\x1b[4C!\x1b[K\r\n',
+            `${'a'.repeat(79)}n\r\n\x1b[38:2::255:0:0m\x1b[23;80Hn.c:1: error: x\r\n`,
+            'Downloading\x1b[5C50%\r\nDone\r\n',
+            'step 1\x1b[Hstep 2\nDone\n',
+            'a\n\x1b[2J\x1b[H\n\nb\n',
+            `${'q'.repeat(40)}\n\x1b[5;40Hqrest\n`,
+            '\x1b[2J\x1b[H[1/2] a\x1b[4;1H^C\r\n',
+        ];
+        const fixtures = ['conpty-standin-80x24', 'conpty-standin-81x24', 'conpty-standin-120x30', 'conpty-standin-slow-80x24',
+            'conpty-build-80x24', 'conpty-build-longpath-80x24', 'conpty-build-longpath-80x30', 'conpty-standin-41x30-line-by-line', 'conpty-build-41x30'].map(captured);
+        for (const input of [...inputs, ...fixtures]) {
+            assert.strictEqual(cleanBuildOutput(input), baseCleanBuildOutput(input), JSON.stringify(input.slice(0, 80)));
+            assert.strictEqual(cleanBuildOutput(input, false), baseCleanBuildOutput(input));
+        }
+        assert.strictEqual(cleanBuildOutput('wait\r\x1b[K\x1b[2Cerror cbuild: bad\r\n'), 'wait\nerror cbuild: bad\n');
+        assert.strictEqual(parseBuildLog(cleanBuildOutput('wait\r\x1b[K\x1b[2Cerror cbuild: bad\r\n'), 'b.log').errors, 1);
+    });
+
+    test('an erase of the row, or an absolute move, forgets the text a CR left there (constructed)', () => {
+        assert.strictEqual(windows('\x1b[2J\x1b[Hbuilding\r\x1b[2Kok\x1b[3C\r\n'), 'building\nok\n');
+        assert.strictEqual(windows('\x1b[2J\x1b[H100%\r\x1b[2;1HOK\x1b[2C\x1b[K\r\n'), '100%\nOK\n');
+        assert.strictEqual(windows('\x1b[2J\x1b[Habcd\r\x1b[1Kxy\x1b[2Cz\r\n'), 'abcd\nxy  z\n');
+        assert.strictEqual(windows('\x1b[2J\x1b[Habcd\r\x1b[3;7Hxy\x1b[2Cz\r\n'), 'abcd\nxy  z\n');
+    });
+
+    test('cursor-forwards never take a row beyond the widest screen, and a million of them end quickly (constructed)', () => {
+        const started = Date.now();
+        assert.strictEqual(windows(`${'\x1b[1024C'.repeat(1_000_000)}\rOK\r\n`), 'OK\n');
+        assert.ok(Date.now() - started < 5_000, `${Date.now() - started} ms`);
+        assert.strictEqual(windows(`\x1b[2J\x1b[Hx${'\x1b[1024C'.repeat(3)}y\r\n`), `x${' '.repeat(1023)}y\n`, 'the row ends at column 1024');
+    });
+
+    test('a colour with colon sub-parameters between a break and its repeat is no text (constructed)', () => {
+        const row = `${'a'.repeat(79)}n`;
+        assert.strictEqual(windows(`\x1b[2J\x1b[H${row}\r\n\x1b[38:2::255:0:0m\x1b[23;80Hn.c:1: error: x\r\n`), `${row}.c:1: error: x\n`);
+    });
+
+    test('a character of two UTF-16 units before a break leaves the line cut, never joined (constructed)', () => {
+        const row = `${'a'.repeat(78)}😀`;
+        assert.strictEqual(windows(`\x1b[2J\x1b[H${row}\r\n\x1b[23;80H😀rest\r\n`), `${row}\n😀rest\n`);
+    });
+});

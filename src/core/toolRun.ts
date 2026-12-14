@@ -18,14 +18,16 @@
  * The timeout fence and trace shared by the documentation and build-artefact
  * handlers: one tool call logs its arguments, its duration and the size of
  * its result. A timeout becomes a `timeout` reply instead of a hung call, and
- * a failure the call's `ToolError` (#11). The call keeps running after the
+ * a failure the call's `ToolError` (#11). A failure is logged as an error,
+ * which also puts it into the window's problem journal; a `Refusal` of the
+ * caller's input is logged at info only. The call keeps running after the
  * timer wins — the next call picks its result up from the cache — and stays
  * observed, so a late failure is logged rather than surfacing as an
  * unhandled rejection in the extension host.
  */
 
 import { PackDocsLog, prefixedLog } from './packDocs/host';
-import { ToolText, textOf, toToolError } from './toolResult';
+import { Refusal, ToolText, textOf, toToolError } from './toolResult';
 
 export interface ToolRunOptions {
     /** Applies when the call names no `timeoutMs`. */
@@ -53,13 +55,22 @@ export async function runTool(
     const started = Date.now();
     scoped.info(`→ ${JSON.stringify(args)}`);
     let timer: NodeJS.Timeout | undefined;
+    let timedOut = false;
     const timeout = new Promise<ToolText>(resolve => {
-        timer = setTimeout(() => resolve({ text: `${tool} timed out after ${timeoutMs} ms. ${options.timeoutNote}`, status: 'timeout' }), timeoutMs);
+        timer = setTimeout(() => {
+            timedOut = true;
+            resolve({ text: `${tool} timed out after ${timeoutMs} ms. ${options.timeoutNote}`, status: 'timeout' });
+        }, timeoutMs);
     });
     const work = body(scoped, started + timeoutMs);
     // A second observer: when the timer wins the race below no longer
-    // handles `work`, and its later rejection would be unhandled.
-    work.catch(e => scoped.debug(`finished after the timeout: ${e instanceof Error ? e.message : String(e)}`));
+    // handles `work`, and its later rejection would be unhandled. A rejection
+    // before the timer is the race's, and logged there.
+    work.catch(e => {
+        if (timedOut) {
+            scoped.debug(`finished after the timeout: ${e instanceof Error ? e.message : String(e)}`);
+        }
+    });
     try {
         const result = await Promise.race([work, timeout]);
         const text = textOf(result);
@@ -68,6 +79,11 @@ export async function runTool(
         scoped.debug(`result:\n${text.split('\n').slice(0, 30).map(l => '    ' + l).join('\n')}${text.split('\n').length > 30 ? '\n    …' : ''}`);
         return result;
     } catch (e) {
+        if (e instanceof Refusal) {
+            // The caller's input was refused: a routine outcome, kept out of the error log and the problem journal.
+            scoped.info(`failed after ${Date.now() - started} ms: [${e.code}] ${e.message}`);
+            throw e;
+        }
         scoped.error(`failed after ${Date.now() - started} ms`, e);
         throw toToolError(e);
     } finally {

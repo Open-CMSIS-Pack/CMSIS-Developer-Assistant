@@ -197,7 +197,8 @@ do when a tool fails. The block holds only the scope and the bans, because
 the same block goes into user-level rule files that agents read in every
 project; what matters in a session alone is said after it. Many clients keep
 the instructions in the system prompt for the whole session, and a client
-that shortens them keeps the beginning, so the rules lead. `DebugMCPServer` reads them once, when it
+that shortens them keeps the beginning (Claude Code keeps 4 096
+characters), so the rules lead. `DebugMCPServer` reads them once, when it
 is built (`loadToolRules()` through `ShippedDocs.readNow()`); without the
 file, or without its rules block, every session gets the instructions
 without the rules, and a warning says why.
@@ -210,13 +211,17 @@ cap on `timeoutMs` (600 s for `cmsis_action` and `flash`) and that a wait the
 client gives up on is no failure (the work goes on, `cmsis_action status`
 returns its result), how to read a
 result (`isError` and the `[CODE]` prefix; `timeout` and `running` are not
-failures; a running target wants `pause_execution` first), that the control
-server and the registry files are internal and several windows are told
-apart with `list_debug_windows` and `select_debug_window`, and one sentence
-each for the documentation and build-artefact groups. While a group is off,
-its sentence names the setting that enables it instead.
+failures; a running target wants `pause_execution` first), that the current
+or open solution is the Active solution `get_session_status` names, not the
+shell's working directory (#124), that the control server and the registry
+files are internal and several windows are told apart with
+`list_debug_windows` and `select_debug_window`, and one sentence each for the
+documentation and build-artefact groups. While a group is off, its sentence
+names the setting that enables it instead.
 `src/test/debugSkillGuidance.test.ts` and `src/test/toolContract.test.ts`
-pin the phrases agents rely on.
+pin the phrases agents rely on; `debugSkillGuidance.test.ts` also holds the
+sentence on the current solution to end within the 4 096
+characters Claude Code keeps.
 
 The first `get_session_status` of a session repeats the rules in one line
 (`TOOL_RULES_REMINDER`), between the status and the call statistics: by then
@@ -254,10 +259,11 @@ itself (see [Results](#results)). `src/packDocsTools.ts` and
 | ----- | --------------- | ----------- |
 | Session, run control, breakpoints, variables, Cortex-M state, SVD lookups, stack and threads, `cmsis_action`, `cmsis_query`, `flash`, `get_session_status`, `get_recent_problems` | always | the session's debugging handler |
 | `get_debug_instructions` | always | `ShippedDocs` and the topic slicer, no handler |
-| The eleven `serial_*` tools | `serialEnabled` is not `false` | the `serial` dispatch, by op name |
+| The six `serial_*` tools | `serialEnabled` is not `false` | the `serial` dispatch, by op name |
 | Documentation (`registerPackDocsTools()`) | `packDocsEnabled`, and the session has a `packDocs` dispatch | `src/packDocsTools.ts`, then the dispatch |
 | Build artefacts (`registerBuildInfoTools()`) | `buildInfoEnabled`, and the session has a `packDocs` dispatch | `src/buildInfoTools.ts`, then the dispatch |
 | Knowledge (`registerKnowledgeTools()`) | the session has a `packDocs` dispatch; always enabled in the extension | `src/knowledgeTools.ts`, then the dispatch |
+| Source browsing (`registerSourceBrowseTools()`: `source_find`, `source_get`) | `sourceBrowsingEnabled`, and the session has a `packDocs` dispatch; experimental, off by default | `src/sourceBrowseTools.ts`, then the dispatch |
 | `list_debug_windows`, `select_debug_window` | the debugging handler is a window router | the router |
 | The `window` argument on the tools in `WINDOW_ARGUMENT_TOOLS` (`cmsis_action`, `flash`, `reset`, `serial_open`, `serial_capture`, `knowledge_search`) | the debugging handler is a window router | the router, which reads it and never forwards it |
 

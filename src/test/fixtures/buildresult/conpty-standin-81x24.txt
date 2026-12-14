@@ -1,0 +1,87 @@
+[?9001h[?1004h[?25l[2J[m[HC:/Users/username/cda-vm-check3/blinky/Blinky/main.c:34:24: error: expected expr]0;C:\WINDOWS\SYSTEM32\cmd.exe[?25hession before ';' token
+/home/username/vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/bin/arm-none-eabi-gcc -D_RTE_ -I/home/username/cda-vm-check2/blinky/Blinky/RTE/_Debug_MPS3 -I/home/username/cda-vm-check2/blinky/Blinky/RTE/Device/SSE-300-MPS3 -I/home/username/.cache/arm/packs/ARM/CMSIS-Compiler/2.0.0/include -I/home/username/.cache/arm/packs/ARM/CMSIS/6.0.0/CMSIS/Core/Include -I/home/username/.cache/arm/packs/ARM/CMSIS/6.0.0/CMSIS/Driver/Include -I/home/username/.cache/arm/packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Board/Device_Definition -I/home/username/.cache/arm/packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Board/Platform -I/home/username/.cache/arm/packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/CMSIS_Driver -I/home/username/.cache/arm/packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/CMSIS_Driver/Config -I/home/username/.cache/arm/packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Device/Include -I/home/username/cda-vm-check2/blinky/Blinky/API/Include -isystem /home/username/vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/lib/gcc/arm-none-eabi/13.3.1/include -isystem /home/username/vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/lib/gcc/arm-none-eabi/13.3.1/include-fixed -isystem /home/username/vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/arm-none-eabi/include -mcpu=cortex-m55 -mfloat-abi=hard -std=gnu11 -masm-syntax-unified -fomit-frame-pointer -fdiagnostics-color=always -g3 -O0 -MD -MT CMakeFiles/Group_Main.dir/home/username/cda-vm-check2/blinky/Blinky/main.c.obj -MF CMakeFiles/Group_Main.dir/home/username/cda-vm-check2/blinky/Blinky/main.c.obj.d -o CMakeFiles/Group_Main.dir/home/username/cda-vm-check2/blinky/Blinky/main.c.obj -c /home/username/cda-vm-check2/blinky/Blinky/main.c
+/home/username/vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/bi
+[23;81Hin/arm-none-eabi-gcc -D_RTE_ -I/home/username/cda-vm-check2/blinky/Blinky/RTE/_Deb
+[23;81Hbug_MPS3 -I/home/username/cda-vm-check2/blinky/Blinky/RTE/Device/SSE-300-MPS3 -I/h
+[23;81Hhome/username/.cache/arm/packs/ARM/CMSIS-Compiler/2.0.0/include -I/home/username/.
+[23;81H.cache/arm/packs/ARM/CMSIS/6.0.0/CMSIS/Core/Include -I/home/username/.cache/arm/pa
+[23;81Hacks/ARM/CMSIS/6.0.0/CMSIS/Driver/Include -I/home/username/.cache/arm/packs/ARM/V2
+[23;81H2M_MPS3_SSE_300_BSP/1.5.0/Board/Device_Definition -I/home/username/.cache/arm/pack
+[23;81Hks/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Board/Platform -I/home/username/.cache/arm/packs
+[23;81Hs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/CMSIS_Driver -I/home/username/.cache/arm/packs/AR
+[23;81HRM/V2M_MPS3_SSE_300_BSP/1.5.0/CMSIS_Driver/Config -I/home/username/.cache/arm/pack
+[23;81Hks/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Device/Include -I/home/username/cda-vm-check2/bl
+[23;81Hlinky/Blinky/API/Include -isystem /home/username/vcpkg/artifacts/fd3d78d7/compiler
+[23;81Hrs.arm.arm.none.eabi.gcc/13.3.1/lib/gcc/arm-none-eabi/13.3.1/include -isystem /hom
+[23;81Hme/username/vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/lib/gc
+[23;81Hcc/arm-none-eabi/13.3.1/include-fixed -isystem /home/username/vcpkg/artifacts/fd3d
+[23;81Hd78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/arm-none-eabi/include -mcpu=cortex-m5
+[23;81H55 -mfloat-abi=hard -std=gnu11 -masm-syntax-unified -fomit-frame-pointer -fdiagnos
+[23;81Hstics-color=always -g3 -O0 -MD -MT CMakeFiles/Group_Main.dir/home/username/cda-vm-
+[23;81H-check2/blinky/Blinky/main.c.obj -MF CMakeFiles/Group_Main.dir/home/username/cda-v
+[23;81Hvm-check2/blinky/Blinky/main.c.obj.d -o CMakeFiles/Group_Main.dir/home/username/cd
+[23;81Hda-vm-check2/blinky/Blinky/main.c.obj -c /home/username/cda-vm-check2/blinky/Blink
+[23;81Hky/main.c FAILED: Blinky.Debug+MPS3/src/Blinky.Debug+MPS3-stamp/Blinky.Debug+MPS3-
+[23;81H-build /home/username/cda-vm-check2/blinky/build/MPS3/GCC/Debug/Blinky/outdir/Blin
+[23;81Hnky.elf /home/username/cda-vm-check2/blinky/build/MPS3/GCC/Debug/Blinky/outdir/com
+[23;81Hmpile_commands.json /home/username/cda-vm-check2/blinky/build/MPS3/GCC/Debug/Blink
+[23;81Hky/outdir/compile_macros_c.h /home/username/cda-vm-check2/blinky/build/MPS3/GCC/De
+[23;81Hebug/Blinky/outdir/compile_macros_cxx.h /home/username/cda-vm-check2/blinky/tmp/MP
+[23;81HPS3/default/Blinky.Debug+MPS3/src/Blinky.Debug+MPS3-stamp/Blinky.Debug+MPS3-build 
+[23;81H cd /home/username/cda-vm-check2/blinky/tmp/MPS3/default/1 && /home/username/vcpkg
+[23;81Hg/artifacts/fd3d78d7/tools.kitware.cmake/3.31.5/bin/cmake -E cmake_echo_color --bl
+[23;81Hlue --bold "Building CMake target 'Blinky.Debug+MPS3'" && /home/username/vcpkg/art
+[23;81Htifacts/fd3d78d7/tools.kitware.cmake/3.31.5/bin/cmake -E echo "Using compiler: GCC
+[23;81HC V13.3.1" && /home/username/vcpkg/artifacts/fd3d78d7/tools.kitware.cmake/3.31.5/b
+[23;81Hbin/cmake --build /home/username/cda-vm-check2/blinky/tmp/MPS3/default/1
+C:/Users/username/cda-vm-raw/blinky/Blinky.csolution.yml - warning csolution: sol
+[23;81Hlution created for unknown tool: ARM::V2M_MPS3_SSE_300_BSP@1.5.0
+short line 01
+short line 02
+short line 03
+short line 04
+short line 05
+short line 06
+short line 07
+short line 08
+short line 09
+short line 10
+short line 11
+short line 12
+short line 13
+short line 14
+short line 15
+short line 16
+short line 17
+short line 18
+short line 19
+short line 20
+short line 21
+short line 22
+short line 23
+short line 24
+short line 25
+short line 26
+short line 27
+short line 28
+short line 29
+short line 30
+short line 31
+short line 32
+short line 33
+short line 34
+short line 35
+short line 36
+short line 37
+short line 38
+short line 39
+short line 40
+eighty:abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabQ [24;1H
+Q begins with the same character as the end of the line before
+seventynine:0123456789012345678901234567890123456789012345678901234567890123456  
+eightyone:01234567890123456789012345678901234567890123456789012345678901234567890[24;1H
+spaces: a    b        c
+trailing spaces follow:
+
+after an empty line
+end of stand-in

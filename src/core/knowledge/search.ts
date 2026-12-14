@@ -140,7 +140,7 @@ export interface SearchHit {
     type: string;
     title: string;
     summary: string;
-    /** `draft` or `reviewed`. */
+    /** `draft`, `reviewed` or, in a workspace's or the user's units, `user`. */
     status: string;
     score: number;
     /** The query holds this unit's error message. */
@@ -197,13 +197,13 @@ function isPlaceholder(value: string): boolean {
 /**
  * True for a unit that has nothing to say yet: `cause: missing` in its
  * frontmatter, a troubleshooting unit whose Cause is a placeholder, or a
- * body that is one.
+ * body that is one or empty.
  */
 export function isIncomplete(node: KnowledgeNode): boolean {
     if (node.kind !== 'knowledge') {
         return false;
     }
-    if (node.meta.cause === 'missing' || isPlaceholder(node.body)) {
+    if (node.meta.cause === 'missing' || node.body.trim().length === 0 || isPlaceholder(node.body)) {
         return true;
     }
     const cause = node.type === 'troubleshooting' ? sectionOf(node.body, 'Cause') : undefined;

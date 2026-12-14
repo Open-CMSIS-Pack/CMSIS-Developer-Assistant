@@ -22,8 +22,8 @@
  */
 
 import * as path from 'path';
-import { DIAGNOSTIC_LOG_PATH, DIAGNOSTIC_RERUN_CAP_MS } from '../buildFailure';
-import type { BuildFailureReport } from '../buildFailure';
+import { DIAGNOSTIC_LOG_PATH, DIAGNOSTIC_RERUN_CAP_TEXT } from '../buildFailure';
+import type { BuildFailureReport, RerunStopCause } from '../buildFailure';
 import type { BuildMessage } from '../cmsisTasks';
 import { clipValue, formatBytes, truncateList } from '../packDocs/textBudget';
 import { BuildContext, ImageArtifacts, MemoryRegion } from './artifacts';
@@ -255,6 +255,8 @@ export interface LookupRenderInput {
     /** Where the regions came from: the cbuild-run file or the map. */
     regionFile?: string;
     root?: string;
+    /** The session offers the source tools: a found symbol is handed over to `source_find`. */
+    sourceBrowsing?: boolean;
 }
 
 function symbolLine(h: SymbolHit, elfFile: string, mapFile?: string): string {
@@ -290,6 +292,11 @@ export function renderLookup(input: LookupRenderInput): string {
     }
     lines.push('');
     lines.push('Next: lookup_symbol { address: "0x…" } for a fault PC, get_memory_usage for the largest symbols, read_memory (debugger) at the address.');
+    // The image knows the address and the object, not the source line: clangd's index has that. Substring matches name several symbols.
+    const found = input.address ? input.address.hit?.symbol.name : input.matchKind === 'substring' ? undefined : input.hits[0]?.symbol.name;
+    if (input.sourceBrowsing && found !== undefined) {
+        lines.push(`In the source: source_find { name: '${found}' } says where it is declared and defined.`);
+    }
     return lines.join('\n');
 }
 
@@ -449,6 +456,15 @@ function sharedContext(messages: readonly BuildMessage[]): string | undefined {
     return contexts.size === 1 ? [...contexts][0] : undefined;
 }
 
+/** How a stop that cut a re-run short reads: what came "before" it, and who made it. */
+const RERUN_STOPS: Readonly<Record<RerunStopCause, { before: string; by: string }>> = {
+    cap: {
+        before: `it was cut off at its ${DIAGNOSTIC_RERUN_CAP_TEXT} limit`,
+        by: `the CMSIS Developer Assistant stopped it at its ${DIAGNOSTIC_RERUN_CAP_TEXT} limit`,
+    },
+    request: { before: 'cmsis_action stop_build stopped it', by: 'cmsis_action stop_build stopped it' },
+};
+
 /** The first line: how many errors, from where, and what limits the warnings. */
 function buildFailureHeader(report: BuildFailureReport): string {
     const warnings = report.warningCount;
@@ -460,29 +476,78 @@ function buildFailureHeader(report: BuildFailureReport): string {
         }
         case 'rerun': {
             const rerun = report.rerun;
-            const stopped = rerun?.stoppedAtCap ? `; the re-run was stopped after ${DIAGNOSTIC_RERUN_CAP_MS / 1_000} s` : '';
+            // A re-run cut short reports only what it printed before the stop, never what the stop made it print (#135).
+            const stop = rerun?.stopped ? RERUN_STOPS[rerun.stopped] : undefined;
             if (report.errorCount > 0) {
-                return `${plural(report.errorCount, 'error')} (from a diagnostic re-run of cbuild with --log; `
-                    + `warnings only from the files it recompiled: ${warnings}${stopped}):`;
+                const printed = stop ? `, printed before ${stop.before}` : '';
+                return `${plural(report.errorCount, 'error')} (from a diagnostic re-run of cbuild with --log${printed}; `
+                    + `warnings only from the files it recompiled: ${warnings}):`;
             }
             const status = rerun?.status ? `, "${rerun.status}"` : '';
             if (report.failedSteps.length > 0) {
-                return `No compiler error line, but ninja steps failed in a diagnostic re-run of cbuild with --log${status}${stopped}:`;
+                const before = stop ? ` before ${stop.before}` : '';
+                return `No compiler error line, but ninja steps failed in a diagnostic re-run of cbuild with --log${before}${status}:`;
             }
             if (rerun?.exitCode === 0) {
                 return 'A diagnostic re-run of cbuild with --log succeeded (exit 0): the failure did not repeat. '
                     + 'cmsis_action build again to confirm.';
             }
-            if (rerun?.stoppedAtCap) {
-                return `A diagnostic re-run of cbuild with --log was stopped after ${DIAGNOSTIC_RERUN_CAP_MS / 1_000} s `
-                    + 'before it printed an error line.';
+            if (stop) {
+                return `The diagnostic re-run of cbuild with --log was cut off: ${stop.by}, before cbuild finished, `
+                    + 'and no compiler, linker or ninja error had appeared by then, so it shows no cause of the failure.';
             }
             const exit = rerun?.exitCode !== undefined && rerun.exitCode !== null ? ` with exit code ${rerun.exitCode}` : '';
             return `A diagnostic re-run of cbuild with --log failed${exit}${status} but printed no error line in a known format.`;
         }
+        case 'build': {
+            const exit = report.build ? `cbuild exit ${report.build.exitCode}` : 'cbuild failed';
+            const status = report.build?.status ? `, "${report.build.status}"` : '';
+            if (report.errorCount > 0) {
+                return `${plural(report.errorCount, 'error')} in the build's own output (${exit})${warnings > 0 ? `, ${plural(warnings, 'warning')}` : ''}:`;
+            }
+            if (report.failedSteps.length > 0) {
+                return `No compiler error line in the build's own output, but ninja steps failed (${exit}${status}):`;
+            }
+            return `The build's own output holds no error line in a known format (${exit}${status}).`;
+        }
         case 'none':
             return `No error lines: ${report.skipped ?? 'there was nothing to read'}.`;
     }
+}
+
+/**
+ * The block a successful build's result shows when its output holds
+ * warnings (#140): how many, the first of them, at most `limit` lines and
+ * `maxChars` characters, and the log that holds all of them. Error lines a
+ * tool printed although cbuild exited 0 come first and are counted apart.
+ * Empty without a message.
+ */
+export function renderBuildWarnings(
+    found: { errors: readonly BuildMessage[]; warnings: readonly BuildMessage[]; errorCount: number; warningCount: number; logFile?: string },
+    options: BuildFailureRenderOptions = {},
+): string {
+    if (found.errorCount + found.warningCount === 0) {
+        return '';
+    }
+    const limit = options.limit ?? BUILD_FAILURE_LIMIT;
+    const maxChars = options.maxChars ?? BUILD_FAILURE_MAX_CHARS;
+    const counts = [found.errorCount > 0 ? plural(found.errorCount, 'error line') : '', found.warningCount > 0 ? plural(found.warningCount, 'warning') : '']
+        .filter((part) => part.length > 0).join(' and ');
+    const header = `${counts} in its output${found.errorCount > 0 ? ', although cbuild exited 0' : ''}:`;
+    const entries = [...found.errors, ...found.warnings].map((message) => buildMessageLine(message, options.root));
+    const footer = found.logFile ? [`Full output: ${shownPath(found.logFile, options.root)} (get_build_diagnostics reads it).`] : [];
+    const shown: string[] = [];
+    for (const entry of entries) {
+        if (shown.length >= limit || [header, ...shown, entry, '  … 999 more', ...footer].join('\n').length > maxChars) {
+            break;
+        }
+        shown.push(entry);
+    }
+    const left = found.errorCount + found.warningCount - shown.length;
+    if (left > 0) {
+        shown.push(`  … ${left} more${found.logFile ? ' in the log' : ''}`);
+    }
+    return [header, ...shown, ...footer].join('\n');
 }
 
 /**
@@ -530,12 +595,12 @@ export function renderBuildFailure(report: BuildFailureReport, options: BuildFai
 }
 
 /**
- * No log to read. Points at `cmsis_action build`, whose diagnostic re-run
- * writes the log this tool reads, never at a cbuild command line: the tool
+ * No log to read. Points at `cmsis_action build`, which writes the log this
+ * tool reads (cbuild's captured output, or its diagnostic re-run), never at a cbuild command line: the tool
  * rules keep cbuild out of the agent's shell.
  */
 export function renderNoLog(globs: readonly string[], ctxLine?: string): string {
     return `${ctxLine ? `${ctxLine}\n` : ''}No build log found (searched ${globs.join(', ')}). The CMSIS Solution extension runs cbuild in a terminal and keeps no log file. ` +
-        `cmsis_action build shows the error lines of a failed build itself: it re-runs cbuild with --log into ${DIAGNOSTIC_LOG_PATH}, which this tool then reads. ` +
+        `cmsis_action build shows the error lines of a failed build itself and writes the log this tool reads: cbuild's output into out/cmsis-developer-assistant/build-<target>.log when CMSIS Solution hands it out, else, after a failed build, a re-run of cbuild with --log into ${DIAGNOSTIC_LOG_PATH}. ` +
         'Pass file: <path> for a log the user saved elsewhere. Do not run cbuild yourself.';
 }

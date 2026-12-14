@@ -241,7 +241,7 @@ async function main() {
     const tools = parseSse(list.body)?.result?.tools ?? [];
     const names = tools.map((t) => t.name);
     check('tools/list returns the tool surface', tools.length > 30, `${tools.length} tools`);
-    for (const expected of ['add_logpoint', 'list_variable_names', 'add_breakpoint', 'get_variables_values', 'diagnose_fault', 'lookup_register']) {
+    for (const expected of ['add_logpoint', 'list_variable_names', 'add_breakpoint', 'get_variables_values', 'diagnose_fault', 'lookup_peripheral']) {
         check(`tools/list includes ${expected}`, names.includes(expected));
     }
     // The tool list rides along on every agent turn, so its size is a
@@ -263,7 +263,7 @@ async function main() {
     const longest = tools.map((t) => ({ name: t.name, len: (t.description ?? '').length })).sort((a, b) => b.len - a.len)[0];
     check(`no tool description exceeds ${DESCRIPTION_CAP_CHARS} chars`, longest.len <= DESCRIPTION_CAP_CHARS, `${longest.name} ${longest.len}`);
     const serialCount = names.filter((n) => n.startsWith('serial_')).length;
-    check('the serial tools are registered by default', serialCount === 11, `${serialCount} serial tools`);
+    check('the serial tools are registered by default', serialCount === 6, `${serialCount} serial tools`);
     // structuredContent rides without an outputSchema; declaring one would cost tools/list bytes on every turn.
     const withSchema = tools.filter((t) => t.outputSchema !== undefined).map((t) => t.name);
     check('no tool declares an outputSchema', withSchema.length === 0, withSchema.join(', '));
@@ -320,9 +320,10 @@ async function main() {
         lookupText.split('\n')[0]);
 
     // 4d. cmsis_action names the target it acts on, refuses an undeclared
-    //     target, and switches a declared one through cmsis.json + solution
-    //     re-activation — verified through getActiveTargetSet before it acts.
-    //     `detach` is the action under test because it runs no cbuild task.
+    //     target, and switches a declared one through setActiveTarget of
+    //     CMSIS Solution's API version 3 — verified through
+    //     getActiveTargetSet before it acts. `detach` is the action under
+    //     test because it runs no cbuild task.
     const solDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmsis-target-'));
     const solutionFile = path.join(solDir, 'demo.csolution.yml');
     fs.writeFileSync(solutionFile, [
@@ -337,18 +338,30 @@ async function main() {
     let activeTarget = 'HE';
     const commandLog = [];
     stub.workspace.workspaceFolders = [{ uri: { fsPath: solDir } }];
+    // The hidden commands of CMSIS Solution 1.72.0 that answered these questions: none of them may run any more.
+    const hidden = (id) => async () => { commandLog.push(`hidden ${id}`); return undefined; };
     stub.commandHandlers = {
-        'cmsis-csolution.getSolutionFile': async () => solutionFile,
-        'cmsis-csolution.getActiveTargetSet': async () => activeTarget,
-        'cmsis-csolution.deactivateSolution': async () => { commandLog.push('deactivate'); activeTarget = ''; },
-        'cmsis-csolution.activateSolution': async (p) => {
-            // The extension re-reads cmsis.json on activation; mimic that.
-            commandLog.push(`activate ${p}`);
-            const sel = JSON.parse(fs.readFileSync(cmsisJsonPath, 'utf8')).targetSet?.demo;
-            activeTarget = sel?.activeTargetType === 'HP' ? (sel.HP === 1 ? 'HP@release' : 'HP@debug') : 'HE';
-        },
+        'cmsis-csolution.getSolutionFile': hidden('getSolutionFile'),
+        'cmsis-csolution.getActiveTargetSet': hidden('getActiveTargetSet'),
+        'cmsis-csolution.deactivateSolution': async () => { commandLog.push('deactivate'); },
+        'cmsis-csolution.activateSolution': async (p) => { commandLog.push(`activate ${p}`); },
         'cmsis-csolution.cmsisDetachDebugger': async () => undefined,
     };
+    // The CMSIS Solution extension with its API version 3: its getters name the solution and the target, the switch is its setActiveTarget.
+    const apiLog = [];
+    const solutionApi = {
+        getBoards: async () => [], getDevices: async () => [], getDraftProjects: async () => [], createNewSolution: async () => undefined,
+        getSolutionFile: async () => solutionFile,
+        getActiveTarget: async () => activeTarget,
+        getTargets: async () => ['HE', 'HP@debug', 'HP@release'],
+        setActiveTarget: async (name) => { apiLog.push(`set ${name}`); activeTarget = name; },
+    };
+    const solutionExtensionWith = (version, api) => ({
+        isActive: true, packageJSON: { version }, activate: async () => undefined,
+        exports: { getApi: (asked) => { if (asked !== (api === solutionApi ? 3 : 2)) { throw new Error(`No API version ${asked} found`); } return api; } },
+    });
+    const { getExtension } = stub.extensions;
+    stub.extensions.getExtension = (id) => (id === 'Arm.cmsis-csolution' ? solutionExtensionWith('1.73.0', solutionApi) : undefined);
     const cmsisAction = async (args, id) => {
         const r = await request(port, 'POST', { 'mcp-session-id': sid }, {
             jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'cmsis_action', arguments: args },
@@ -378,56 +391,41 @@ async function main() {
         /not attempted.*cannot supply a valid target selection.*No selection was changed/s.test(invalid)
             && commandLog.length === 0 && !fs.existsSync(cmsisJsonPath),
         invalid.split('\n')[0]);
-    const switched =await cmsisAction({ action: 'detach', target: 'HP@release' }, 8);
-    const written = fs.existsSync(cmsisJsonPath) ? JSON.parse(fs.readFileSync(cmsisJsonPath, 'utf8')) : {};
-    check('cmsis_action switches a declared target via cmsis.json + re-activation and verifies it',
+    const switched = await cmsisAction({ action: 'detach', target: 'HP@release' }, 8);
+    check('cmsis_action switches a declared target through setActiveTarget and verifies it; cmsis.json is not written',
         /CMSIS 'detach' on HP@release, switched from HE issued/.test(switched)
-            && commandLog.join(',') === `deactivate,activate ${solutionFile}`
-            && written.targetSet?.demo?.activeTargetType === 'HP' && written.targetSet?.demo?.HP === 1,
-        `${switched.split('\n')[0]} | ${commandLog.join(',')} | ${JSON.stringify(written)}`);
+            && apiLog.join(',') === 'set HP@release' && commandLog.length === 0 && !fs.existsSync(cmsisJsonPath),
+        `${switched.split('\n')[0]} | ${apiLog.join(',')} | ${commandLog.join(',')}`);
     const matching = await cmsisAction({ action: 'detach', target: 'HP' }, 9);
-    check('cmsis_action leaves a matching target alone', /CMSIS 'detach' on HP@release issued/.test(matching) && commandLog.length === 2,
+    check('cmsis_action leaves a matching target alone', /CMSIS 'detach' on HP@release issued/.test(matching) && apiLog.length === 1,
         matching.split('\n')[0]);
-    // An extension that ignores the written selection: the panel stays on HE.
+    // A type alone, for a type whose sets have names: the first target CMSIS Solution lists for it.
     activeTarget = 'HE';
-    stub.commandHandlers['cmsis-csolution.deactivateSolution'] = async () => { commandLog.push('deactivate'); };
-    stub.commandHandlers['cmsis-csolution.activateSolution'] = async (p) => { commandLog.push(`activate ${p}`); };
+    const byType = await cmsisAction({ action: 'detach', target: 'HP' }, 90);
+    check('cmsis_action selects the first listed target of a type asked for alone',
+        /CMSIS 'detach' on HP@debug, switched from HE issued/.test(byType) && apiLog.join(',') === 'set HP@release,set HP@debug',
+        `${byType.split('\n')[0]} | ${apiLog.join(',')}`);
+    // An extension that does not take the selection: the panel stays on HE.
+    activeTarget = 'HE';
+    solutionApi.setActiveTarget = async (name) => { apiLog.push(`set ${name}`); };
     const unverified = await cmsisAction({ action: 'detach', target: 'HP', timeoutMs: 20_000 }, 10);
     check('cmsis_action refuses when the switch cannot be verified',
-        /not attempted: wrote 'HP' to .*still reports 'HE'.*Manage Solution/s.test(unverified), unverified.split('\n')[0]);
-    // A multi-root workspace with the solution in its second folder: CMSIS
-    // Solution (1.72.0) reads only the first folder's cmsis.json, files the
-    // solution there as '../fw/demo' and looks that key up split at every '.'.
-    const rootsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmsis-roots-'));
-    const firstDir = path.join(rootsDir, 'app');
-    const secondDir = path.join(rootsDir, 'fw');
-    fs.mkdirSync(firstDir);
-    fs.mkdirSync(secondDir);
-    const secondSolution = path.join(secondDir, 'demo.csolution.yml');
-    fs.copyFileSync(solutionFile, secondSolution);
-    const firstSelection = () => {
-        let node;
-        try {
-            node = JSON.parse(fs.readFileSync(path.join(firstDir, '.vscode', 'cmsis.json'), 'utf8'));
-        } catch {
-            return undefined;
-        }
-        for (const key of 'targetSet.../fw/demo'.split('.')) { node = node && typeof node === 'object' ? node[key] : undefined; }
-        return node;
-    };
+        /not attempted: selected 'HP@debug' through the CMSIS Solution API, but the CMSIS Solution extension still reports 'HE'.*Manage Solution/s.test(unverified),
+        unverified.split('\n')[0]);
+    // CMSIS Solution 1.72.0 offers API version 2 only: its solution and target cannot be read, so every action is refused
+    // with the update hint. The hidden commands it had for that are not run, and nothing is written.
     activeTarget = 'HE';
-    stub.workspace.workspaceFolders = [{ uri: { fsPath: firstDir } }, { uri: { fsPath: secondDir } }];
-    stub.commandHandlers['cmsis-csolution.getSolutionFile'] = async () => secondSolution;
-    stub.commandHandlers['cmsis-csolution.activateSolution'] = async () => {
-        const sel = firstSelection();
-        activeTarget = sel?.activeTargetType === 'HP' ? (sel.HP === 1 ? 'HP@release' : 'HP@debug') : 'HE';
-    };
-    const multiRoot = await cmsisAction({ action: 'detach', target: 'HP@release' }, 11);
-    check('cmsis_action switches a solution in the second folder through the first folder\'s cmsis.json',
-        /CMSIS 'detach' on HP@release, switched from HE issued/.test(multiRoot)
-            && !fs.existsSync(path.join(secondDir, '.vscode', 'cmsis.json')),
-        `${multiRoot.split('\n')[0]} | ${JSON.stringify(firstSelection() ?? null)}`);
-    fs.rmSync(rootsDir, { recursive: true, force: true });
+    const versionTwo = { getBoards: solutionApi.getBoards, getDevices: solutionApi.getDevices, getDraftProjects: solutionApi.getDraftProjects,
+        createNewSolution: solutionApi.createNewSolution };
+    stub.extensions.getExtension = (id) => (id === 'Arm.cmsis-csolution' ? solutionExtensionWith('1.72.0', versionTwo) : undefined);
+    const tooOld = await cmsisAction({ action: 'detach', target: 'HP@release' }, 11);
+    check('cmsis_action is refused on a CMSIS Solution without API version 3, with the update hint; no hidden command runs, cmsis.json is not written',
+        /not attempted: the CMSIS Solution extension 1\.72\.0 offers no API version 3, so its active solution and target cannot be read\..*update the CMSIS Solution extension/s.test(tooOld)
+            && commandLog.length === 0 && !fs.existsSync(cmsisJsonPath),
+        `${tooOld.split('\n')[0]} | ${commandLog.join(',')}`);
+    const stillAnswers = await cmsisAction({ action: 'status' }, 12);
+    check('cmsis_action status still answers on such an extension', stillAnswers.length > 0 && !/TOOL_DISABLED/.test(stillAnswers), stillAnswers.split('\n')[0]);
+    stub.extensions.getExtension = getExtension;
     stub.commandHandlers = {};
     stub.workspace.workspaceFolders = [];
     fs.rmSync(solDir, { recursive: true, force: true });
@@ -440,6 +438,11 @@ async function main() {
         });
         return parseSse(r.body)?.result ?? {};
     };
+    // A tool that 2.10.0 removed is a name the server does not know: the SDK answers, and says which name.
+    const removed = await callTool('get_fault_info', {}, 29);
+    const removedText = removed.content?.[0]?.text ?? '';
+    check('a call of a removed tool is answered as a tool that does not exist, by name',
+        removed.isError === true && /get_fault_info/.test(removedText) && /not found/i.test(removedText), JSON.stringify(removed).slice(0, 200));
     const idle = await callTool('cmsis_action', { action: 'status' }, 30);
     const idleText = idle.content?.[0]?.text ?? '';
     check('cmsis_action status without a solution answers ok with "No CMSIS job in this window"',
@@ -491,7 +494,7 @@ async function main() {
         jsonrpc: '2.0', id: 21, method: 'tools/call', params: { name: 'get_session_status', arguments: {} },
     });
     const statusText = parseSse(status.body)?.result?.content?.[0]?.text ?? '';
-    check('get_session_status carries the tool stats', /^Tool stats \(this session\): 19 calls/m.test(statusText),
+    check('get_session_status carries the tool stats', /^Tool stats \(this session\): 21 calls/m.test(statusText),
         statusText.split('\n').filter((l) => l.startsWith('Tool stats')).join(' | ') || statusText.slice(0, 120));
     check('server aggregate sees every session sample', server.getMetrics().totals().calls >= 7,
         `${server.getMetrics().totals().calls} calls`);
@@ -553,9 +556,16 @@ async function main() {
     const problemSolution = path.join(problemDir, 'demo.csolution.yml');
     fs.writeFileSync(problemSolution, 'solution:\n  target-types:\n    - type: HE\n  projects:\n    - project: app.cproject.yml\n');
     stub.workspace.workspaceFolders = [{ uri: { fsPath: problemDir } }];
+    const problemApi = {
+        getBoards: async () => [], getDevices: async () => [], getDraftProjects: async () => [], createNewSolution: async () => undefined,
+        getSolutionFile: async () => problemSolution,
+        getActiveTarget: async () => 'HE',
+    };
+    const problemExports = { getApi: (asked) => { if (asked !== 3) { throw new Error(`No API version ${asked} found`); } return problemApi; } };
+    const extensionsBefore = stub.extensions.getExtension;
+    stub.extensions.getExtension = (id) => (id === 'Arm.cmsis-csolution'
+        ? { isActive: true, packageJSON: { version: '1.73.0' }, activate: async () => undefined, exports: problemExports } : undefined);
     stub.commandHandlers = {
-        'cmsis-csolution.getSolutionFile': async () => problemSolution,
-        'cmsis-csolution.getActiveTargetSet': async () => 'HE',
         // The GDB server reports a problem while the command runs, then the command fails.
         'cmsis-csolution.cmsisDetachDebugger': async () => {
             problemJournal().append({
@@ -573,6 +583,7 @@ async function main() {
             && String(attached[0].toolCallId).startsWith(`${sid.slice(0, 8)}-`)
             && /\nRecent problems:\n {2}#\d+ error gdb-server \[DAP_POWER_UP_FAILED\] Failed to power up DAP → Check the power\.$/.test(detachedText),
         `${JSON.stringify(attached)} | ${detachedText.split('\n').slice(-2).join(' | ')}`);
+    stub.extensions.getExtension = extensionsBefore;
     stub.commandHandlers = {};
     stub.workspace.workspaceFolders = [];
     fs.rmSync(problemDir, { recursive: true, force: true });
@@ -614,10 +625,10 @@ async function main() {
         capturedText.split('\n')[0]);
     SerialPortMock.binding.createPort('/dev/ttyMOCK49');
     const serialOpened = await callTool('serial_open', { path: '/dev/ttyMOCK49' }, 50);
-    const heldBy = await callTool('serial_status', {}, 51);
+    const heldBy = await callTool('serial_list_ports', {}, 51);
     check('serial_open holds the port for this session, released after 300 s without a serial call',
         serialOpened.isError !== true && /held by this session, released after 300 s without a serial call/.test(heldBy.content?.[0]?.text ?? ''),
-        (heldBy.content?.[0]?.text ?? '').split('\n')[0]);
+        (heldBy.content?.[0]?.text ?? '').split('\n').at(-1));
 
     // 6e. A wait the client gives up on: serial_read waits on the held, silent port while the
     //     client cancels it over the socket, then hangs up, as the SDK client does at its timeout.
@@ -828,7 +839,7 @@ async function main() {
     await request(fport, 'DELETE', { 'mcp-session-id': fsid });
     await full.stop();
 
-    // 10. The experimental knowledge tools: in neither list above, and three
+    // 10. The knowledge tools: in neither list above, and three
     //     tools more through their own gate. Without an index they fail with
     //     the setting to fill in.
     const { KnowledgeHandler } = require(path.join(OUT, 'knowledgeHandler.js'));
@@ -872,6 +883,66 @@ async function main() {
         ksearch?.result?.isError === true && /^\[TOOL_DISABLED\]/.test(ksearchText) && /knowledge\.indexPath/.test(ksearchText), ksearchText.split('\n')[0]);
     await request(kport, 'DELETE', { 'mcp-session-id': ksid });
     await withKnowledge.stop();
+
+    // 11. The experimental source-browsing tools: off unless their gate is on,
+    //     so in none of the lists above; with the gate two tools more, under a
+    //     byte cap of their own, and named in the instructions only then.
+    //     Without a compile database for clangd they say what is missing.
+    const { SourceBrowseHandler } = require(path.join(OUT, 'sourceBrowseHandler.js'));
+    const sourceHost = {
+        workspaceFolders: () => [docsDir], packRoot: async () => undefined, clangdExtension: () => undefined,
+        clangdSettings: () => ({ enable: true, path: 'clangd', arguments: [] }), variable: () => undefined,
+        openDocument: async () => { throw new Error('no editor'); }, readText: async () => undefined, log: silentLog,
+        clock: { now: () => Date.now(), startTimer: (ms, fire) => { const handle = setTimeout(fire, ms); return () => clearTimeout(handle); } },
+    };
+    const sourceDispatch = localPackDocsDispatch({
+        docs: new PackDocsHandler(docsHost, { timeoutMs: 30_000 }),
+        build: new BuildInfoHandler(buildHost, { timeoutMs: 30_000 }),
+        source: new SourceBrowseHandler(sourceHost, { timeoutMs: 30_000 }),
+    });
+    const withSource = new DebugMCPServer(0, 30, undefined, () => ({ debug, serial: localSerialDispatch, packDocs: sourceDispatch }),
+        { packDocsEnabled: true, buildInfoEnabled: true, sourceBrowsingEnabled: true });
+    await withSource.initialize();
+    await withSource.start();
+    const sport = withSource.getActualPort();
+    const sinit = await request(sport, 'POST', {}, {
+        jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'transport-check', version: '1.0.0' } },
+    });
+    const ssid = sinit.headers['mcp-session-id'];
+    const sinstructions = parseSse(sinit.body)?.result?.instructions ?? '';
+    check('the server instructions name the source tools only while their gate is on',
+        /source_find/.test(sinstructions) && !/source_find/.test(instructions) && !/source_find/.test(finstructions));
+    await request(sport, 'POST', { 'mcp-session-id': ssid }, { jsonrpc: '2.0', method: 'notifications/initialized' });
+    const slist = await request(sport, 'POST', { 'mcp-session-id': ssid }, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    const stools = parseSse(slist.body)?.result?.tools ?? [];
+    const SOURCE_TOOLS = ['source_find', 'source_get'];
+    check('the source gate adds exactly the two source tools to the list with every other group on',
+        SOURCE_TOOLS.every((n) => stools.some((t) => t.name === n)) && stools.length === ftools.length + SOURCE_TOOLS.length, `${stools.length} tools`);
+    check('without the gate no list has them', SOURCE_TOOLS.every((n) => !names.includes(n) && !fnames.has(n) && !ktools.some((t) => t.name === n)));
+    // What the two tools add to every turn of a session that has them: the cap of the knowledge trio.
+    const SOURCE_TOOLS_BUDGET_BYTES = 2_000;
+    const sourceBytes = Buffer.byteLength(JSON.stringify(stools)) - ftoolsBytes;
+    check(`the source tools add at most ${SOURCE_TOOLS_BUDGET_BYTES} bytes to tools/list`,
+        sourceBytes > 0 && sourceBytes <= SOURCE_TOOLS_BUDGET_BYTES, `${sourceBytes} bytes`);
+    // The list with every group and the experimental one on: the budget above plus that cap.
+    const TOOLS_LIST_WITH_SOURCE_BUDGET_BYTES = TOOLS_LIST_ALL_BUDGET_BYTES + SOURCE_TOOLS_BUDGET_BYTES;
+    check(`tools/list with the source tools on as well stays under the ${TOOLS_LIST_WITH_SOURCE_BUDGET_BYTES} byte budget`,
+        Buffer.byteLength(JSON.stringify(stools)) <= TOOLS_LIST_WITH_SOURCE_BUDGET_BYTES, `${Buffer.byteLength(JSON.stringify(stools))} bytes`);
+    const sfind = parseSse((await request(sport, 'POST', { 'mcp-session-id': ssid }, {
+        jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'source_find', arguments: { name: 'main' } },
+    })).body);
+    const sfindText = sfind?.result?.content?.[0]?.text ?? '';
+    check('source_find without a compile database for clangd fails with TOOL_DISABLED and names the next step',
+        sfind?.result?.isError === true && /^\[TOOL_DISABLED\]/.test(sfindText) && /compile database/.test(sfindText) && /cmsis_action \{action:'convert'\}/.test(sfindText),
+        sfindText.split('\n')[0]);
+    const sget = parseSse((await request(sport, 'POST', { 'mcp-session-id': ssid }, {
+        jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'source_get', arguments: { symbol: 'main', what: 'users' } },
+    })).body);
+    check('source_get refuses a relation that is none of its seven before it reaches the handler',
+        sget?.result?.isError === true || !!sget?.error, JSON.stringify(sget?.result?.content?.[0]?.text ?? sget?.error?.message ?? '').slice(0, 160));
+    await request(sport, 'DELETE', { 'mcp-session-id': ssid });
+    await withSource.stop();
     fs.rmSync(docsDir, { recursive: true, force: true });
 
     console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : `${failures} CHECK(S) FAILED`}`);

@@ -47,11 +47,13 @@ code --install-extension cmsis-developer-assistant-<platform>-<version>.vsix --f
 
 ### Tests
 
-Build the extension first: the VS Code test host loads `dist/extension.js`.
 `npm test` compiles the test sources and runs the source linter before the tests.
+It needs no bundle in `dist/`: the run leaves out CMSIS Solution, the extension's
+dependency, so VS Code does not activate the extension and the suites call the
+compiled modules directly. `test/transport/config-scenarios.js` checks the
+activation.
 
 ```sh
-npm run build
 npm test                                              # VS Code integration tests
 npm run test:transport                                # session lifecycle + two-window routing, over real sockets
 node test/transport/packaged-vsix.js <built.vsix>        # verify a packaged VSIX
@@ -78,6 +80,47 @@ the Electron harness will not start:
 ./node_modules/.bin/mocha --ui tdd \
   --require test/transport/vscode-stub.js out/src/test/*.test.js
 ```
+
+Eight test files fail in this run; `npm test` runs them. Six need more of
+VS Code than the stub offers (`Disposable` and `Disposable.from`,
+`LogLevel`, `DiagnosticSeverity`, `Uri.joinPath`, a workspace folder):
+`debugConfigurationManager`, `debuggingHandler`, `logger`,
+`toolchainPackRoot`, `windowCoordinator` and `windowProblems`. In
+`flashController` and `routing`, tests exceed mocha's 2 s limit.
+
+### Mutation testing
+
+Mutation testing judges the tests themselves. Stryker (`stryker.config.mjs`)
+copies the checkout into `.stryker-tmp/`, changes the code of `src/core/` one
+small step at a time (`===` into `!==`, a string into `""`, a branch dropped),
+compiles the copy and runs the headless unit tests against each change. A
+change no test fails on has survived and marks behaviour no test pins down.
+The report is `reports/mutation/mutation.html`, with `mutation.json` beside it
+for a script or an agent; both folders are git-ignored.
+Run it for the module you are working on, with Node 22; the whole of
+`src/core/` has about 31 000 mutants (31 299 in 112 files on 2026-11-25), about
+five hours at the rate of one module:
+
+```sh
+npm run test:mutation -- --mutate src/core/faultDecoder.ts
+```
+
+A second run tests only the mutants whose code or tests changed
+(`reports/stryker-incremental.json`); `-- --force` tests all of them again.
+Property-based tests use `fast-check` inside the mocha suites
+(`src/test/faultDecoder.test.ts` is the first); keep their seed fixed, so that
+a mutation run judges the same values every time, and take their expected
+values from the manual or the proposal, never from the module under test. The
+six suites above are left out through `mochaOptions.ignore` in the config, and
+no other. A mutant in a module-level table is tested with every suite, and a
+test that fails for a reason of its own kills it by mistake, so a suite that
+is to judge mutants must pass in parallel with itself. A test with a
+wall-clock limit therefore skips itself when `__stryker__` is in `globalThis`,
+as the stress test of `symptomPattern.test.ts` does (the instrumented code is
+slower) and the two watcher tests of `docService.test.ts` do (under the load
+of the parallel workers the watcher reports late). Skip the test, not its
+suite: a suite left out leaves the mutants unjudged that only its tests
+cover.
 
 `test/transport/packaged-vsix.js` is the one that catches packaging mistakes:
 a missing entry in the `.vscodeignore` serialport allow-list fails **only** in

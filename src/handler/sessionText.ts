@@ -211,7 +211,7 @@ export function renderCallStack(frames: StackFrame[], depthGiven: boolean, roots
     if (hidden > 0) {
         lines.push(`  … ${hidden} more frames — pass levels to see all`);
     }
-    lines.push('', 'Tip: use get_frame_variables with a frameId to inspect variables of a specific frame.');
+    lines.push('', 'Tip: get_variables_values { frameId } reads the variables of one of these frames.');
     return lines.join('\n');
 }
 

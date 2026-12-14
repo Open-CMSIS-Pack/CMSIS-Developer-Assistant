@@ -25,7 +25,7 @@ The issue's inventory is accurate for 2.3.10:
 Three more facts:
 
 - The router never learns that an MCP session ended unless the client sends `DELETE`. Even then it does not tell the worker windows, and sessions without `DELETE` never expire.
-- The Serial Monitor bridge error text sends agents to a tool that does not exist, `serial_read_owned` ([serialMonitorBridge.ts:165](../../src/core/serialMonitorBridge.ts#L165)).
+- The Serial Monitor bridge error text sends agents to a tool that does not exist, `serial_read_owned` (`serialMonitorBridge.ts:165`; the module was removed in 2.10.0 with the monitor subscription).
 - The singleton has no port factory, which is why the existing test injects a fake port by hand.
 
 ## Current state (2.3.10)
@@ -37,7 +37,7 @@ Three more facts:
   - The RX buffer is cleared only by a successful open ([:120](../../src/core/serialController.ts#L120)).
   - `read` polls every 25 ms ([:164-173](../../src/core/serialController.ts#L164-L173)).
   - `write` without a port throws "No serial port open" ([:144-147](../../src/core/serialController.ts#L144-L147)).
-- **Bridge.** `subscribeIfAvailable` ([serialMonitorBridge.ts:151-177](../../src/core/serialMonitorBridge.ts#L151-L177)) and `unsubscribe` ([:179-184](../../src/core/serialMonitorBridge.ts#L179-L184)). Unsubscribing keeps the buffer.
+- **Bridge.** `subscribeIfAvailable` (`serialMonitorBridge.ts:151-177`) and `unsubscribe` (`:179-184`). Unsubscribing keeps the buffer.
 - **Tools.** Registered at [debugMCPServer.ts:804-910](../../src/debugMCPServer.ts#L804-L910) behind `serial.enabled`, which is read once at activation ([extension.ts:48](../../src/extension.ts#L48), [debugMCPServer.ts:803](../../src/debugMCPServer.ts#L803)). They are implemented in [serialHandler.ts](../../src/serialHandler.ts) and routed as `SERIAL_OPS` ([opTable.ts:87-98](../../src/core/opTable.ts#L87-L98)).
 - **Teardown.** `WindowCoordinator.dispose` closes the port and the bridge within 2 s ([windowCoordinator.ts:248-276](../../src/windowCoordinator.ts#L248-L276), `SERIAL_TEARDOWN_MS` [:70](../../src/windowCoordinator.ts#L70)).
 - **Session end.**

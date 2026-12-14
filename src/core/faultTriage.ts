@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { DecodedFault } from './faultDecoder';
+import { DecodedFault, faultRegisterLines } from './faultDecoder';
 import { LOCKUP_NOTE } from './probeWedge';
 import { SvdDevice } from './svdParser';
 import { lookupAddress } from './svdLookup';
@@ -264,13 +264,13 @@ export function hypothesize(input: TriageInput): Hypothesis[] {
             out.push({
                 text: `Null-pointer dereference: the access went to ${hex8(faultAddress.addr)}, a struct or array member through a null base.`,
                 confidence: 'high',
-                nextCall: `get_frame_variables on the faulting frame — which pointer was null; the stacked R0–R3 above hold the arguments`,
+                nextCall: `get_variables_values { frameId } on the faulting frame — which pointer was null; the stacked R0–R3 above hold the arguments`,
             });
         } else {
             out.push({
                 text: `Access to ${formatAddressInfo(faultAddress)}: a wild or stale pointer, or an index past the end of a buffer.`,
                 confidence: 'medium',
-                nextCall: 'get_frame_variables on the faulting frame; read_memory around the address to see what is there',
+                nextCall: 'get_variables_values { frameId } on the faulting frame; read_memory around the address to see what is there',
             });
         }
     }
@@ -301,14 +301,14 @@ export function hypothesize(input: TriageInput): Hypothesis[] {
         out.push({
             text: 'Unaligned access with UNALIGN_TRP set (or a multi-word/exclusive access, which always traps): a packed struct member, a cast of a byte pointer to a wider type, or a misaligned DMA buffer.',
             confidence: 'high',
-            nextCall: 'get_frame_variables on the faulting frame — find the pointer whose value is not a multiple of the access size',
+            nextCall: 'get_variables_values { frameId } on the faulting frame — find the pointer whose value is not a multiple of the access size',
         });
     }
     if (has('DIVBYZERO')) {
         out.push({
             text: 'Integer division by zero with DIV_0_TRP set in CCR.',
             confidence: 'high',
-            nextCall: 'get_frame_variables on the faulting frame for the divisor',
+            nextCall: 'get_variables_values { frameId } on the faulting frame for the divisor',
         });
     }
     if (has('NOCP')) {
@@ -368,7 +368,7 @@ const LAST_FAULT_EXCEPTION = 7;
 
 const IPSR_NAMES: Record<number, string> = { 2: 'NMI', 3: 'HardFault', 4: 'MemManage', 5: 'BusFault', 6: 'UsageFault', 7: 'SecureFault', 11: 'SVCall', 12: 'DebugMonitor', 14: 'PendSV', 15: 'SysTick' };
 
-/** The diagnose_fault report; at most ~40 lines. */
+/** The diagnose_fault report; at most ~50 lines. */
 export function renderDiagnosis(input: DiagnosisInput): string {
     const { decoded, frame, selection, regs, frames, skipped } = input;
     const lines: string[] = [];
@@ -380,6 +380,7 @@ export function renderDiagnosis(input: DiagnosisInput): string {
         lines.push('=== No fault flags set ===');
         lines.push(`Stop: ${input.stopReason ?? 'unknown reason'}${ipsrText ? `, ${ipsrText}` : ''}${regs.pc !== undefined ? `, PC ${hex8(regs.pc)}` : ''}`);
         if (input.lockup) { lines.push(`Lockup: ${LOCKUP_NOTE}`); }
+        lines.push(...faultRegisterLines(decoded));
         if (frames.length) {
             lines.push('Call stack:');
             for (const [i, f] of frames.slice(0, input.maxFrames ?? 3).entries()) {
@@ -427,6 +428,8 @@ export function renderDiagnosis(input: DiagnosisInput): string {
     if (regs.msplim !== undefined) { now.push(`MSPLIM=${hex8(regs.msplim)}`); }
     if (regs.psplim !== undefined) { now.push(`PSPLIM=${hex8(regs.psplim)}`); }
     if (now.length) { lines.push(`Registers now: ${now.join(' ')}`); }
+    // The evidence behind the class line, after what it means: the values and every set bit.
+    lines.push(...faultRegisterLines(decoded));
 
     if (frames.length) {
         const max = input.maxFrames ?? 3;
@@ -445,7 +448,7 @@ export function renderDiagnosis(input: DiagnosisInput): string {
         });
     }
     if (input.svdNote) { lines.push(`Note: ${input.svdNote}`); }
-    if (skipped.length) { lines.push(`Skipped (timeout or read failure): ${skipped.join(', ')} — get_fault_info / read_core_registers / get_call_stack read them individually.`); }
-    lines.push(`Next: ${hypotheses[0]?.nextCall ?? 'get_call_stack, then get_frame_variables on the faulting frame'}`);
+    if (skipped.length) { lines.push(`Skipped (timeout or read failure): ${skipped.join(', ')} — read_core_registers / get_call_stack read them individually.`); }
+    lines.push(`Next: ${hypotheses[0]?.nextCall ?? 'get_call_stack, then get_variables_values { frameId } on the faulting frame'}`);
     return lines.join('\n');
 }

@@ -247,6 +247,16 @@ suite('Fault triage', () => {
         assert.match(out, /The target is not in a fault: CFSR and HFSR are clear/);
     });
 
+    test('the report shows the status registers bit by bit, in a fault and without one', () => {
+        const fault = renderDiagnosis(input({ decoded: decodeFault(regs({ CFSR: 0x8200, HFSR: 0x40000000, DFSR: 0x8, BFAR: 0x60000000 })) }));
+        assert.ok(fault.includes('\nFault registers: HFSR=0x40000000 MMFSR=0x00 BFSR=0x82 UFSR=0x0000 DFSR=0x00000008\n'
+            + '  FORCED: Escalated fault (check CFSR for root cause)\n  BFARVALID: Faulting address = 0x60000000\n'
+            + '  PRECISERR: Precise data bus error\n  VCATCH: Vector catch\n'), fault);
+        // No fault: the DFSR still says why the core halted.
+        const none = renderDiagnosis(input({ decoded: decodeFault(regs({ DFSR: 0x2 })), stopReason: 'breakpoint' }));
+        assert.ok(none.includes('\nFault registers: HFSR=0x00000000 MMFSR=0x00 BFSR=0x00 UFSR=0x0000 DFSR=0x00000002\n  BKPT: Breakpoint instruction\n'), none);
+    });
+
     test('with no fault flags but a fault handler active, the report does not say the target is not in a fault', () => {
         for (const [xpsr, handler] of [[0x61000003, 'HardFault'], [0x01000004, 'MemManage'], [0x01000007, 'SecureFault']] as const) {
             const out = renderDiagnosis(input({ stopReason: 'breakpoint', regs: { pc: 0x1000219e, xpsr } }));

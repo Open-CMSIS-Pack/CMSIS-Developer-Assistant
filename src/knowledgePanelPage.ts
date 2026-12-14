@@ -129,7 +129,7 @@ export const KNOWLEDGE_PANEL_STYLE = String.raw`
   #graphWrap { border: 1px solid var(--line); border-radius: 4px; background: var(--vscode-editorWidget-background, transparent); height: 460px; min-height: 180px; max-height: 85vh; overflow: hidden; resize: vertical; cursor: grab; }
   #graphWrap.drag { cursor: grabbing; }
   #graph { width: 100%; height: 100%; display: block; user-select: none; }
-  #graph .edge { stroke: var(--rc, var(--c-entity)); stroke-width: 1.4; opacity: .6; fill: none; }
+  #graph .edge { stroke: var(--rc, var(--c-entity)); stroke-dasharray: var(--rd, none); stroke-width: 1.4; opacity: .6; fill: none; }
   #graph .elabel { font-size: 9px; fill: var(--vscode-foreground); opacity: .6; text-anchor: middle; pointer-events: none; }
   #graph .gn { cursor: pointer; }
   #graph .gn .shape { fill: var(--c); stroke: var(--vscode-editor-background); stroke-width: 2; }
@@ -140,9 +140,13 @@ export const KNOWLEDGE_PANEL_STYLE = String.raw`
   #graph .edge.on { opacity: 1; stroke-width: 2; }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 2px; font-size: 90%; }
   .legend span { display: inline-flex; align-items: center; gap: 5px; }
-  .legend .ln { width: 18px; height: 0; border-top: 2px solid var(--rc, var(--c-entity)); display: inline-block; }
+  .legend .ln { width: 18px; height: 0; border-top: 2px var(--rs, solid) var(--rc, var(--c-entity)); display: inline-block; }
   .r-requires { --rc: var(--c-procedure); } .r-constrains { --rc: var(--c-rule); } .r-refines { --rc: var(--c-concept); } .r-applies_to { --rc: var(--c-pattern); }
   .r-references { --rc: var(--c-asset); } .r-produces, .r-consumes { --rc: var(--c-troubleshooting); }
+  /* A read link: a model read it out of a text. A dashed line, in the colour of the stated relation nearest to it; example has none. */
+  .r-details { --rc: var(--c-concept); } .r-builds_on { --rc: var(--c-procedure); } .r-uses { --rc: var(--c-troubleshooting); }
+  .r-about { --rc: var(--c-pattern); } .r-see_also { --rc: var(--c-asset); } .r-example { --rc: var(--c-entity); }
+  .r-details, .r-builds_on, .r-uses, .r-about, .r-see_also, .r-example { --rs: dashed; --rd: 4 3; }
 
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 6px 0 4px; }
   .card { border: 1px solid var(--line); border-radius: 5px; padding: 10px 12px; background: var(--vscode-editorWidget-background, transparent); }
@@ -239,7 +243,7 @@ export const KNOWLEDGE_PANEL_SCRIPT = String.raw`
     if (u.domain) { meta.appendChild(el('span', '', u.domain)); }
     if (S.marks[u.id] === 'exact') { meta.appendChild(el('span', 'tag hit', 'exact message')); }
     if (S.marks[u.id] === 'unverified') { meta.appendChild(el('span', 'tag warn', 'applies: unverified')); }
-    if (u.status === 'reviewed') { meta.appendChild(el('span', 'tag ok', 'reviewed')); }
+    if (u.status === 'reviewed' || u.status === 'user') { meta.appendChild(el('span', 'tag ok', u.status)); }
     if (u.incomplete) { meta.appendChild(el('span', 'tag warn', 'no text yet')); }
     if (u.files) { meta.appendChild(el('span', '', u.files + (u.files === 1 ? ' file' : ' files'))); }
     row.appendChild(meta);
@@ -296,7 +300,7 @@ export const KNOWLEDGE_PANEL_SCRIPT = String.raw`
     var badges = $('dBadges');
     clear(badges);
     if (d.domain) { badges.appendChild(el('span', 'tag', d.domain)); }
-    if (d.status) { badges.appendChild(el('span', 'tag ' + (d.status === 'reviewed' ? 'ok' : ''), d.status)); }
+    if (d.status) { badges.appendChild(el('span', 'tag ' + (d.status === 'reviewed' || d.status === 'user' ? 'ok' : ''), d.status)); }
     if (d.incomplete) { badges.appendChild(el('span', 'tag warn', 'no cause or text yet')); }
     if (d.tokens) { badges.appendChild(el('span', 'muted', 'about ' + d.tokens + ' tokens')); }
     $('openSource').hidden = !d.sourcePath;
@@ -575,8 +579,9 @@ export const KNOWLEDGE_PANEL_SCRIPT = String.raw`
     clear(cards);
     var entityCount = o.entities.reduce(function (sum, e) { return sum + e.count; }, 0);
     var relationCount = o.relations.reduce(function (sum, e) { return sum + e.count; }, 0);
-    var reviewed = (o.byStatus.filter(function (s) { return s.name === 'reviewed'; })[0] || { count: 0 }).count;
-    [[o.units, 'knowledge units'], [reviewed, 'reviewed'], [o.incomplete, 'without text yet'], [entityCount, 'entities'], [relationCount, 'relations']]
+    var reviewed = o.byStatus.filter(function (s) { return s.name === 'reviewed' || s.name === 'user'; })
+      .reduce(function (sum, s) { return sum + s.count; }, 0);
+    [[o.units, 'knowledge units'], [reviewed, 'reviewed or written by a person'], [o.incomplete, 'without text yet'], [entityCount, 'entities'], [relationCount, 'relations']]
       .forEach(function (pair) {
         var card = el('div', 'card');
         card.appendChild(el('div', 'v', pair[0].toLocaleString()));

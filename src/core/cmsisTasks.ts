@@ -35,9 +35,19 @@
  *
  * `classifyCmsisTask` says which of these a task is; `reduceJob` folds the
  * task events a job sees into its state (armed → started → ok, failed,
- * cancelled, running-ok, or not-started); `guardProbe` decides whether an
+ * cancelled, running-ok, ended, or not-started); `guardProbe` decides whether an
  * action may touch the probe while other owners hold it. The texts agents
  * read are built in `src/handler/jobText.ts`.
+ *
+ * CMSIS Run stays up when it hosts a GDB server (pyOCD, J-Link, an FVP with
+ * its GDBServer plugin); the FVP adapter's Run is the bare model, which ends
+ * by itself when the application stops it (an EOT shutdown, a semihosting
+ * exit). So a Run that ends with exit 0 before its grace is over completed
+ * its run (`completedRun`, #134) only when its command line is the model's
+ * (`runKind`); a GDB server that ends then failed, and a Run whose command
+ * line says neither has `ended`: the exit code cannot tell a run that
+ * completed from a launcher whose server went away. Any other end within
+ * the grace stays a failure.
  *
  * Pure: no `vscode`, no timers. Time comes in with every event.
  */
@@ -61,6 +71,20 @@ export type CmsisTaskKind = 'build' | 'rebuild' | 'clean' | 'setup' | 'load' | '
 export const BUILD_TASK_TYPE = 'cmsis-csolution.build';
 /** The kinds of the build task type; CMSIS Solution runs one at a time, and its Stop Build ends any of them. */
 export const BUILD_TASK_KINDS: ReadonlySet<CmsisTaskKind> = new Set<CmsisTaskKind>(['build', 'rebuild', 'clean', 'setup']);
+/**
+ * CMSIS Solution's own background work on the build task type: `cbuild setup`
+ * (`setup: true`), which it runs after loading a solution, a target switch or
+ * a refresh, with `--target database`, `--packs`, `--skip-convert` as the
+ * case needs. It belongs to no `cmsis_action` job, but a build, rebuild or
+ * clean and the diagnostic re-run of cbuild wait for it to end (#138).
+ */
+export const SETUP_TASK_KINDS: ReadonlySet<CmsisTaskKind> = new Set<CmsisTaskKind>(['setup']);
+/**
+ * How long a build, rebuild or clean held back behind a setup task, and a
+ * diagnostic re-run of cbuild, wait for it to end (#138). A setup that
+ * downloads packs can take minutes; one that runs longer is taken as stuck.
+ */
+export const SETUP_WAIT_MS = 10 * 60_000;
 /**
  * The exit code CMSIS Solution (1.72.0) closes a build task with when it is
  * stopped: its task runner's `terminateProcess`, behind Stop Build.
@@ -144,10 +168,23 @@ export function hasCmsisTasks(labels: ReadonlySet<string>): boolean {
 /** A job this window's cmsis_action began, or an execution started elsewhere (the panel) that the tracker adopted. */
 export type JobOrigin = 'call' | 'adopted';
 
-export type JobState = 'armed' | 'started' | 'ok' | 'failed' | 'cancelled' | 'running-ok' | 'not-started';
+/**
+ * Where a job is. `ended` is settled and neither a success nor a failure: a
+ * CMSIS Run whose command line is neither the FVP model's nor a GDB server's
+ * ended by itself with exit 0 before its grace was over, so nothing tells a
+ * run that completed from a launcher whose server went away (#134).
+ */
+export type JobState = 'armed' | 'started' | 'ok' | 'failed' | 'cancelled' | 'running-ok' | 'ended' | 'not-started';
 
 /** The part an execution plays in its job; undefined for one that is only noted. */
 export type JobRole = 'main' | 'load' | 'run';
+
+/**
+ * What a CMSIS Run's command line says it runs (`runTaskKind` in
+ * `./gdbServerPorts.ts`): a GDB server, meant to stay up (#73), or the FVP
+ * model alone, which ends when the application stops it (#134).
+ */
+export type RunKind = 'gdbServer' | 'model';
 
 /** How a job is judged done. */
 type SettleRule = 'main-ends' | 'load-ends' | 'run-stays-up' | 'load-then-run';
@@ -164,12 +201,14 @@ interface ActionPhase {
  * What each action waits for (#47, step 3):
  *   - build, rebuild, clean, load, erase: the bound execution's process ends;
  *   - run: `CMSIS Run` alone (the panel's Run button: the GDB server without
- *     a Load) — its process started and is still alive 2 s later; ending at
- *     all is a failure (#73);
+ *     a Load) — its process started and is still alive 2 s later (#73), or
+ *     it ended with exit 0 before that: the run is complete for the FVP
+ *     model (#134), and `ended` for a command line that says neither model
+ *     nor GDB server; any other end is a failure;
  *   - load_and_run: a single task (Arm Debugger, uVision) ends, or, for the
  *     compound of the pyOCD, J-Link and FVP templates, Load ended 0 and
  *     Run's process started and is still alive 2 s later — the rule the
- *     extension's own panel state uses;
+ *     extension's own panel state uses — or Run ended as for run;
  *   - load_and_debug: its pre-launch task `CMSIS Load` ends, when there is
  *     one (the FVP and Arm Debugger templates have none).
  */
@@ -204,6 +243,8 @@ export interface JobExecution {
     endedAt?: number;
     /** `cmsis_action stop_build` asked for its end: however it ends, it was stopped. */
     stopRequested?: boolean;
+    /** For a CMSIS Run, what its command line says it runs; unset when it says neither, and for any other execution. */
+    runKind?: RunKind;
 }
 
 export interface Job {
@@ -229,6 +270,11 @@ export interface Job {
     readonly notes: readonly string[];
     /** Why a failed build failed (#15), attached after the job settled; see `JobDiagnosis`. */
     readonly diagnosis?: JobDiagnosis;
+    /**
+     * Set while the job's command is held back until CMSIS Solution's setup
+     * task ends (#138): the task's name and since when the job waits.
+     */
+    readonly heldBy?: { readonly name: string; readonly since: number };
 }
 
 /**
@@ -263,8 +309,17 @@ export interface BuildMessage {
  *     it was to remove is still there;
  *   - `cleaned`: a clean that exited 0 left none of the images the active
  *     target had before it started.
+ *
+ * A CMSIS Solution that hands out the result it captured for a build task
+ * (`getBuildResult` of API version 3, #140) needs none of this:
+ *
+ *   - `succeeded`: cbuild's own exit code, from that result, is 0. Nothing
+ *     else is looked at and nothing is re-run; the diagnosis carries the
+ *     warnings of the build's output. `failed` and `unverified` then mean
+ *     an exit code other than 0, and no exit code at all (a build skipped
+ *     as a duplicate of a queued one, or stopped).
  */
-export type BuildCheck = 'rebuilt' | 'up-to-date' | 'failed' | 'unverified' | 'cleaned';
+export type BuildCheck = 'rebuilt' | 'up-to-date' | 'failed' | 'unverified' | 'cleaned' | 'succeeded';
 
 /**
  * What the extension found out about a build after its task ended, attached
@@ -286,13 +341,16 @@ export interface JobDiagnosis {
     state: 'pending' | 'done';
     /** Set for a build whose task exited 0: what the check of its result found. */
     check?: BuildCheck;
-    /** `csolution`: a fresh cbuild-idx.yml; `rerun`: cbuild re-run with --log; `none`: neither produced lines. */
-    source: 'csolution' | 'rerun' | 'none';
+    /**
+     * `csolution`: a fresh cbuild-idx.yml; `rerun`: cbuild re-run with --log; `build`: the build's own output, as
+     * CMSIS Solution captured it (#140); `none`: none of them produced lines.
+     */
+    source: 'csolution' | 'rerun' | 'build' | 'none';
     errors: readonly BuildMessage[];
     warnings: readonly BuildMessage[];
     errorCount: number;
     warningCount: number;
-    /** The re-run's log file, absolute. */
+    /** The re-run's log file, or the file the build's captured output was written to; absolute. */
     logFile?: string;
     /** Why there was no re-run, or what limits its lines. */
     note?: string;
@@ -307,6 +365,9 @@ export const MAX_BUILD_MESSAGES = 200;
 export const PENDING_DIAGNOSIS: JobDiagnosis = Object.freeze({
     state: 'pending', source: 'none', errors: [], warnings: [], errorCount: 0, warningCount: 0, text: '',
 });
+
+/** A build's diagnosis while the result CMSIS Solution captured for it is read (#140): no check and no re-run is going on. */
+export const PENDING_RESULT: JobDiagnosis = Object.freeze({ ...PENDING_DIAGNOSIS, source: 'build' });
 
 /**
  * The job with its final diagnosis. A build that exited 0 but whose check
@@ -326,6 +387,8 @@ interface Sighting {
     name: string;
     kind: CmsisTaskKind;
     at: number;
+    /** For a CMSIS Run, what its command line says it runs (`runTaskKind` in `./gdbServerPorts.ts`). */
+    runKind?: RunKind;
 }
 
 /** What the tracker tells a job; only CMSIS executions are reported. */
@@ -339,7 +402,7 @@ export type JobEvent =
     | { type: 'issued'; at: number }
     | { type: 'tick'; at: number };
 
-const SETTLED: ReadonlySet<JobState> = new Set<JobState>(['ok', 'failed', 'cancelled', 'running-ok', 'not-started']);
+const SETTLED: ReadonlySet<JobState> = new Set<JobState>(['ok', 'failed', 'cancelled', 'running-ok', 'ended', 'not-started']);
 
 /** True once the state no longer changes. */
 export function isSettled(state: JobState): boolean {
@@ -414,6 +477,7 @@ function sighted(job: Job, event: Extract<JobEvent, { type: 'taskStart' | 'proce
     const execution: JobExecution = {
         key: event.key, name: event.name, kind: event.kind, role: freeRole(job, event.key, event.kind), startedAt: event.at,
         ...(event.type === 'processStart' ? { processStartedAt: event.at } : {}),
+        ...(event.runKind ? { runKind: event.runKind } : {}),
     };
     return { ...job, executions: [...job.executions, execution] };
 }
@@ -538,14 +602,46 @@ function verdictOf(job: Job, now: number): Verdict {
     }
 }
 
-/** `run`: CMSIS Run hosts the GDB server and is meant to stay up; it counts once its process has survived the grace. */
+/**
+ * A CMSIS Run that ended before its grace was over. Without an exit code it
+ * was stopped or cancelled; another code than 0 is a failure, and so is any
+ * end of a GDB server, which must stay up (#73). Exit 0 is a run that
+ * completed only for the FVP model, which ends when the application stops
+ * it (#134); for a command line that says neither it is `ended`: a launcher
+ * whose GDB server went away exits 0 just as a model shim does.
+ */
+function runEnded(run: JobExecution): Verdict {
+    if (run.exitCode === undefined) {
+        return { state: 'cancelled', by: run.key };
+    }
+    if (run.exitCode !== 0 || run.runKind === 'gdbServer') {
+        return { state: 'failed', by: run.key };
+    }
+    return { state: run.runKind === 'model' ? 'ok' : 'ended', by: run.key };
+}
+
+/**
+ * The CMSIS Run of a run or load_and_run job that settled because Run, the
+ * FVP model, ended by itself with exit 0 before its grace was over (#134): a
+ * completed run, not a GDB server that went away. Undefined for any other
+ * job, an `ended` one included.
+ */
+export function completedRun(job: Job): JobExecution | undefined {
+    if ((job.action !== 'run' && job.action !== 'load_and_run') || job.state !== 'ok') {
+        return undefined;
+    }
+    const run = executionIn(job, 'run');
+    return run !== undefined && run.key === job.decidedBy ? run : undefined;
+}
+
+/** `run`: CMSIS Run alone; it counts once its process has survived the grace, or once it ended as `runEnded` judges. */
 function runStaysUp(job: Job, now: number): Verdict {
     const run = executionIn(job, 'run');
     if (!run) {
         return awaitingStart(job, now);
     }
     if (hasEnded(run)) {
-        return { state: run.exitCode === undefined ? 'cancelled' : 'failed', by: run.key };
+        return runEnded(run);
     }
     if (run.processStartedAt !== undefined) {
         return now - run.processStartedAt >= RUN_GRACE_MS ? { state: 'running-ok', by: run.key } : { state: 'started' };
@@ -565,8 +661,8 @@ function loadThenRun(job: Job, now: number): Verdict {
         return byExitCode(load);
     }
     if (run && hasEnded(run)) {
-        // Run hosts the GDB server and is meant to stay up: ending at all is a failure.
-        return { state: run.exitCode === undefined ? 'cancelled' : 'failed', by: run.key };
+        // A GDB server must stay up; the model that ran its image to the end with exit 0 has completed.
+        return runEnded(run);
     }
     if (load && hasEnded(load) && run?.processStartedAt !== undefined) {
         return now - run.processStartedAt >= RUN_GRACE_MS ? { state: 'running-ok', by: run.key } : { state: 'started' };

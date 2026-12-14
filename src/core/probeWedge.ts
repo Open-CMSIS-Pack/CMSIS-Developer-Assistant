@@ -107,18 +107,18 @@ const UNSUPPORTED = /unrecognized request|not supported|unsupported|not implemen
  */
 const ATTACH_HINT = 'This session is attached to a GDB server that lives as long as its CMSIS Run task: cmsis_action detach, '
     + 'then cmsis_action attach reconnects without a reset (pyOCD lets the target run while detached and halts it on attach); '
-    + 'then get_fault_info. If attach then fails with "could not connect", the server ended with its task (window closed or reloaded, '
+    + 'then diagnose_fault. If attach then fails with "could not connect", the server ended with its task (window closed or reloaded, '
     + 'stop_run): cmsis_action run in the window that owns the board starts it again, with a reset.';
 
 const LAUNCH_HINT = 'This session launched its own GDB server: detaching or stopping the session stops that server, and '
     + 'restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to '
     + 'restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — '
-    + 'then cmsis_action attach and get_fault_info. If the fault state does not matter: cmsis_action load_and_debug.';
+    + 'then cmsis_action attach and diagnose_fault. If the fault state does not matter: cmsis_action load_and_debug.';
 
 const UNREADABLE_HINT = 'Check the address against the device\'s memory map — lookup_peripheral { address } names what is there. '
     + 'A peripheral whose clock is off, memory behind the MPU or TrustZone, or an address with nothing behind it cannot be read.';
 
-/** Shown by get_fault_info and diagnose_fault when DHCSR.S_LOCKUP is set. */
+/** Shown by diagnose_fault when DHCSR.S_LOCKUP is set. */
 export const LOCKUP_NOTE = 'The core is in lockup (DHCSR.S_LOCKUP=1): it met a fault it could not handle — a fault inside the HardFault '
     + 'or NMI handler, or while entering one — and stopped executing. The fault status shows what went wrong; a reset leaves lockup.';
 
@@ -172,7 +172,7 @@ export function dhcsrSummary(dhcsr: number): string {
         facts.push('sleeping');
     }
     if (isLockedUp(dhcsr)) {
-        facts.push('in lockup — get_fault_info');
+        facts.push('in lockup — diagnose_fault');
     }
     return `DHCSR=0x${(dhcsr >>> 0).toString(16).padStart(8, '0')} (${facts.join(', ')})`;
 }

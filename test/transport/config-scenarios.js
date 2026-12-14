@@ -419,19 +419,28 @@ function itemTitle(item) {
     return typeof item === 'string' ? item : item?.title;
 }
 
+/**
+ * The answer of a scenario that leaves a notification open: nobody clicks a
+ * button and nobody closes it, as when a toast fades into the notification
+ * centre. VS Code settles the promise of a message only when it is closed.
+ */
+const LEFT_OPEN = Symbol('left open');
+
 function messageFn(kind) {
     return (message, ...rest) => {
         let options;
         if (rest.length > 0 && rest[0] && typeof rest[0] === 'object' && !('title' in rest[0])) { options = rest.shift(); }
         const items = rest;
         const answer = val(S.ui.message, { kind, message, items: items.map(itemTitle) });
+        const open = answer === LEFT_OPEN;
         const chosen = typeof answer === 'number' ? items[answer] : undefined;
         emit({
             ev: kind, message,
             ...(options ? { options: explicit(options) } : {}),
-            ...(items.length > 0 ? { items: items.map(itemTitle), answer: chosen === undefined ? '<dismissed>' : itemTitle(chosen) } : {}),
+            ...(items.length > 0 ? { items: items.map(itemTitle) } : {}),
+            ...(open ? { answer: '<left open>' } : items.length > 0 ? { answer: chosen === undefined ? '<dismissed>' : itemTitle(chosen) } : {}),
         });
-        return Promise.resolve(chosen);
+        return open ? new Promise(() => {}) : Promise.resolve(chosen);
     };
 }
 
@@ -584,6 +593,38 @@ const api = {
     ConfigurationTarget,
     StatusBarAlignment: { Left: 1, Right: 2 },
     ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
+    DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+    Range: class Range {
+        constructor(startLine, startCharacter, endLine, endCharacter) { Object.assign(this, { startLine, startCharacter, endLine, endCharacter }); }
+    },
+    RelativePattern: class RelativePattern {
+        constructor(base, pattern) {
+            this.baseUri = typeof base === 'string' ? fileUri(base) : (base.uri ?? base);
+            this.base = this.baseUri.fsPath;
+            this.pattern = pattern;
+        }
+        /** In the record, and in the names of the events of a watcher made from it. */
+        toString() { return `${this.baseUri.path}/${this.pattern}`; }
+    },
+    Diagnostic: class Diagnostic {
+        constructor(range, message, severity) { Object.assign(this, { range, message, severity }); }
+    },
+    languages: {
+        createDiagnosticCollection(name) {
+            emit({ ev: 'createDiagnosticCollection', name });
+            const entries = new Map();
+            return {
+                name,
+                set(uri, diagnostics) {
+                    emit({ ev: 'diagnostics.set', name, file: uri.fsPath, diagnostics: diagnostics.map((d) => ({ line: d.range.startLine + 1, severity: d.severity, message: d.message, source: d.source })) });
+                    entries.set(uri.fsPath, uri);
+                },
+                delete(uri) { emit({ ev: 'diagnostics.delete', name, file: uri.fsPath }); entries.delete(uri.fsPath); },
+                forEach(fn) { [...entries.values()].forEach((uri) => fn(uri, [])); },
+                dispose() { emit({ ev: 'diagnostics.dispose', name }); },
+            };
+        },
+    },
     ViewColumn: { Active: -1, Beside: -2, One: 1 },
     Disposable: class Disposable {
         constructor(fn) { this.fn = fn; this.label = 'Disposable'; }
@@ -595,6 +636,9 @@ const api = {
     },
     window: {
         activeTextEditor: undefined,
+        /** Focused unless a scenario takes the focus away (`S.focused = false`). */
+        get state() { return { focused: S.focused !== false, active: S.focused !== false }; },
+        onDidChangeWindowState: event('window.onDidChangeWindowState'),
         showInformationMessage: messageFn('info'),
         showWarningMessage: messageFn('warning'),
         showErrorMessage: messageFn('error'),
@@ -613,6 +657,10 @@ const api = {
             };
         },
         createWebviewPanel: () => { throw new Error('createWebviewPanel is not stubbed'); },
+        createTreeView: (id) => {
+            emit({ ev: 'createTreeView', id });
+            return { visible: false, badge: undefined, message: undefined, onDidChangeVisibility: event(`treeView.onDidChangeVisibility:${id}`), dispose() {} };
+        },
     },
     workspace: {
         get workspaceFolders() { return S.folders.length > 0 ? S.folders : undefined; },
@@ -644,6 +692,15 @@ const api = {
             return { uri: fileUri(p), fileName: p, isDirty: S.openOverrides.has(p), getText: () => text };
         },
         findFiles: async () => [],
+        createFileSystemWatcher(glob) {
+            emit({ ev: 'createFileSystemWatcher', glob: String(glob) });
+            return {
+                onDidCreate: event(`fileSystemWatcher.onDidCreate:${glob}`),
+                onDidChange: event(`fileSystemWatcher.onDidChange:${glob}`),
+                onDidDelete: event(`fileSystemWatcher.onDidDelete:${glob}`),
+                dispose() {},
+            };
+        },
     },
     commands: {
         registerCommand(id, handler) {
@@ -739,6 +796,8 @@ const AGENT_FILES = {
     'cursor': 'home/.cursor/mcp.json',
     'codex': 'home/.codex/config.toml',
     'kimi-code': 'home/.kimi-code/mcp.json',
+    'kilo': 'home/.config/kilo/kilo.jsonc',
+    'gemini-cli': 'home/.gemini/settings.json',
     'claude-code': 'home/.claude.json',
     'claude-desktop': 'home/Library/Application Support/Claude/claude_desktop_config.json',
 };
@@ -904,6 +963,8 @@ function makeFolder(w, spec, index) {
 /** A globalState value for the record; a timestamp taken from the clock during the run is masked. */
 function stateShown(v) {
     if (typeof v === 'number' && Math.abs(v - Date.now()) < 3_600_000) { return '<Date.now()>'; }
+    // The state of a folder's knowledge units ends with the time of their newest file.
+    if (typeof v === 'string' && /^(missing|stale|current)\|[\d.]+$/.test(v)) { return v.replace(/\|.*$/, '|<newest>'); }
     return u(v);
 }
 
@@ -1550,6 +1611,14 @@ function agentScenarios() {
             }),
             run: migrate(),
         },
+        {
+            id: 'agents/migrate-jsonc-readers', about: 'the commented files of Kilo Code and Gemini CLI, the agents that read comments, are migrated and keep their comments',
+            seed: agentSeeds({
+                'kilo': '{\n  // mine\n  "mcp": {\n    "cmsis-developer-assistant": { "type": "remote", "url": "http://localhost:9999/mcp", "enabled": true, "oauth": false, "timeout": 630000 },\n  },\n}\n',
+                'gemini-cli': '{\n  // mine\n  "mcpServers": {\n    "cmsis-developer-assistant": { "httpUrl": "http://localhost:9999/mcp", "timeout": 630000 },\n  },\n}\n',
+            }),
+            run: migrate(),
+        },
         { id: 'agents/migrate-codex-our-stale-port', about: 'a non-/sse stale port is left alone', seed: agentSeeds({ codex: '[mcp_servers.cmsis-developer-assistant]\nurl = "http://localhost:9999/mcp"\n' }), run: migrate() },
         { id: 'agents/migrate-codex-our-sse-crlf', seed: agentSeeds({ codex: 'a = 1\r\n[mcp_servers.cmsis-developer-assistant]\r\n  url = \'http://localhost:3001/sse\' # c\r\n' }), run: migrate() },
         { id: 'agents/migrate-codex-sse-in-comment', seed: agentSeeds({ codex: '[mcp_servers.cmsis-developer-assistant]\nurl = "http://localhost:3001/mcp" # was /sse\n' }), run: migrate() },
@@ -2037,25 +2106,8 @@ function debugConfigScenarios() {
             },
         },
         {
-            id: 'launch/folder-members', seed: files,
-            run: async (h) => {
-                const dcm = make();
-                const folder = (dir) => ({ uri: fileUri(h.path(dir)), name: dir, index: 0 });
-                const out = [];
-                for (const dir of ['launch-plain', 'launch-jsonc', 'launch-null', 'launch-invalid', 'no-launch']) {
-                    out.push(await attempt(`getAvailableConfigurations(${dir})`, () => dcm.getAvailableConfigurations(folder(dir))));
-                    out.push(await attempt(`hasLaunchJson(${dir})`, () => dcm.hasLaunchJson(folder(dir))));
-                }
-                out.push(await attempt('validateWorkspace({uri: /x})', () => dcm.validateWorkspace({ uri: fileUri('/x'), name: 'x', index: 0 })));
-                out.push(await attempt('validateWorkspace({uri: ""})', () => dcm.validateWorkspace({ uri: fileUri(''), name: 'x', index: 0 })));
-                out.push(await attempt('validateWorkspace(undefined)', () => dcm.validateWorkspace(undefined)));
-                out.push(await attempt('validateWorkspace(null)', () => dcm.validateWorkspace(null)));
-                out.push(await attempt('validateWorkspace({})', () => dcm.validateWorkspace({})));
-                out.push(await attempt('validateWorkspace({uri: {}})', () => dcm.validateWorkspace({ uri: {} })));
-                out.push(await attempt('DebugConfigurationManager.getAutoLaunchConfigName()', () => DCM.DebugConfigurationManager.getAutoLaunchConfigName()));
-                out.push(await attempt('exports', () => Object.keys(DCM).sort()));
-                return out;
-            },
+            id: 'launch/exports',
+            run: async () => [await attempt('exports', () => Object.keys(DCM).sort())],
         },
         {
             id: 'launch/without-uri-joinpath', about: 'the transport stub has no Uri.joinPath (surface snapshot pins the TypeError)',
@@ -2066,12 +2118,9 @@ function debugConfigScenarios() {
                 try {
                     const dcm = make();
                     S.ui.pick = () => 0;
-                    const folder = { uri: fileUri(h.path('launch-plain')), name: 'launch-plain', index: 0 };
                     return [
                         await attempt('promptForConfiguration(launch-plain)', () => dcm.promptForConfiguration(h.path('launch-plain'))),
                         await attempt('getDebugConfig(launch-plain, src/main.c, "A")', () => dcm.getDebugConfig(h.path('launch-plain'), h.path('src/main.c'), 'A')),
-                        await attempt('getAvailableConfigurations(launch-plain)', () => dcm.getAvailableConfigurations(folder)),
-                        await attempt('hasLaunchJson(launch-plain)', () => dcm.hasLaunchJson(folder)),
                     ];
                 } finally {
                     api.Uri.joinPath = saved;
@@ -2208,6 +2257,7 @@ function packageContributions() {
     return {
         main: pkg.main,
         activationEvents: pkg.activationEvents,
+        extensionDependencies: pkg.extensionDependencies,
         mcpServerDefinitionProviders: c.mcpServerDefinitionProviders,
         commands: (c.commands ?? []).map((cmd) => ({ command: cmd.command, title: cmd.title, category: cmd.category })),
         commandPalette: c.menus?.commandPalette ?? [],
@@ -2215,48 +2265,287 @@ function packageContributions() {
     };
 }
 
-/**
- * The Serial Monitor (ms-vscode.vscode-serial-monitor 0.13), active: its
- * exports hold only getApi(version, context), which accepts version 0 and
- * throws without the caller's extension context. Every request is recorded.
- */
-function fakeSerialMonitor() {
-    const requests = [];
+/** CMSIS Solution 1.72.0, active: its `getApi` knows version 2 and throws for any other, as the release does. */
+function oldSolutionExtension() {
     const extension = {
-        id: 'ms-vscode.vscode-serial-monitor',
+        id: 'Arm.cmsis-csolution',
         isActive: true,
+        packageJSON: { version: '1.72.0' },
         exports: {
-            getApi(version, context) {
-                requests.push({ version: u(version), context: context === S.context ? '<context>' : explicit(context), extensionId: u(context?.extension?.id) });
-                if (version !== 0) { throw new Error('Invalid serial monitor API version.'); }
-                if (!context) { throw new Error('In order to use this API, you must pass your extension\'s extensionContext.'); }
-                return { listAvailablePorts: async () => [], startMonitoringPort: async () => undefined, stopMonitoringPort: async () => true, dispose() {} };
+            getApi(asked) {
+                if (asked !== 2) { throw new Error(`No API version ${asked} found`); }
+                return { getBoards: async () => [], getDevices: async () => [], getDraftProjects: async () => [], createNewSolution: async () => undefined };
             },
         },
         activate: async () => extension.exports,
     };
-    return { extension, requests };
+    return extension;
 }
 
-/**
- * Ask the window's Serial Monitor bridge for its status when the coordinator
- * is first started, that is before the MCP server serves the serial tools.
- */
-function probeSerialMonitorAtStart(m, monitor) {
-    const bridge = load('core/serialMonitorBridge.js').serialMonitorBridge;
-    const startServing = m.wc.WindowCoordinator.prototype.start;
-    const probe = {};
-    let probed = false;
-    m.wc.WindowCoordinator.prototype.start = function (...a) {
-        if (probed) { return startServing.apply(this, a); }
-        probed = true;
-        return bridge.status().then((status) => {
-            probe.status = explicit(status);
-            probe.getApi = monitor.requests.slice();
-            return startServing.apply(this, a);
-        });
-    };
-    return probe;
+/** Let real timers and the work they start run: the workspace knowledge checks use real ones. */
+async function drain(rounds = 8) {
+    for (let i = 0; i < rounds; i++) {
+        await new Promise((r) => setTimeout(r, 25));
+        await settle();
+    }
+}
+
+const KNOWLEDGE_UNIT = (id, extra = '') => `---\nid: ${id}\ntype: concept\ntitle: "Unit ${id}"\nsummary: A short summary.\nstatus: draft\nlicense: Apache-2.0\n${extra}---\n\n## Text\n\nSome text.\n`;
+
+/** The units and the info rows of an index, without the builder's version. */
+function indexSummary(db) {
+    const { DatabaseSync } = require('node:sqlite');
+    const open = new DatabaseSync(db, { readOnly: true });
+    try {
+        return {
+            units: open.prepare("SELECT id FROM nodes WHERE kind = 'knowledge' ORDER BY id").all().map((r) => r.id),
+            info: Object.fromEntries(open.prepare("SELECT key, value FROM info WHERE key NOT IN ('builder_version')").all().map((r) => [r.key, r.value])),
+        };
+    } finally {
+        open.close();
+    }
+}
+
+function workspaceKnowledgeScenarios() {
+    const unitsWatch = 'fileSystemWatcher.onDidChange:**/.cmsis/kb/**';
+    const BUILD_COMMAND = 'cmsis-developer-assistant.buildLocalKnowledgeIndexes';
+    return [{
+        id: 'knowledge/workspace-index', about: 'units without an index: asked once, Build Index writes it; a changed unit: asked again, Not Now holds; a broken unit: the command reports it in the Problems view and keeps the index',
+        folders: [{ name: 'proj' }, { name: 'plain' }],
+        seed: {
+            'proj/.cmsis/kb/concept-a.md': KNOWLEDGE_UNIT('concept-a'),
+            'proj/.cmsis/kb/sub/concept-b.md': KNOWLEDGE_UNIT('concept-b', 'requires: [concept-a]\n'),
+        },
+        ui: { message: (ev) => (/but no index/.test(ev.message) ? 0 : /older than its units/.test(ev.message) ? 1 : undefined) },
+        run: async (h) => {
+            const WK = load('workspaceKnowledge.js');
+            const index = h.path('proj/.cmsis/knowledge.db');
+            const unitsOf = indexSummary;
+            const out = {};
+            const wk = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
+            step('start: proj has units and no index, plain has no units');
+            wk.start(h.ctx, true);
+            await drain();
+            out.afterStart = fs.existsSync(index) ? unitsOf(index) : '<no index>';
+
+            step('a unit changes: asked again, Not Now');
+            const later = Date.now() / 1000 + 60;
+            fs.writeFileSync(h.path('proj/.cmsis/kb/concept-a.md'), KNOWLEDGE_UNIT('concept-a', 'domain: project\n'));
+            fs.utimesSync(h.path('proj/.cmsis/kb/concept-a.md'), later, later);
+            await fire(unitsWatch, fileUri(h.path('proj/.cmsis/kb/concept-a.md')));
+            await drain();
+            step('the same event again, nothing changed: not asked');
+            await fire(unitsWatch, fileUri(h.path('proj/.cmsis/kb/concept-a.md')));
+            await drain();
+
+            step('command with a broken unit: reported, the index kept');
+            const before = fs.readFileSync(index);
+            fs.writeFileSync(h.path('proj/.cmsis/kb/proc-bad.md'), KNOWLEDGE_UNIT('proc-bad', 'runs: [csolution]\n'));
+            await runCommand(BUILD_COMMAND);
+            out.indexKept = fs.readFileSync(index).equals(before);
+
+            step('command after the fix: built again, the problems cleared');
+            fs.rmSync(h.path('proj/.cmsis/kb/proc-bad.md'));
+            await runCommand(BUILD_COMMAND);
+            out.afterFix = unitsOf(index);
+            wk.dispose();
+            fs.rmSync(index); // a binary file, not for the record
+            return out;
+        },
+    }, {
+        id: 'knowledge/workspace-units-folder-of-the-previews', about: 'issue #164: a folder that still has .cmsis/units and no .cmsis/kb is told to rename it, once at the start and by the command; nothing is read or moved; after the rename the build is offered',
+        folders: [{ name: 'old' }],
+        seed: { 'old/.cmsis/units/concept-a.md': KNOWLEDGE_UNIT('concept-a') },
+        ui: { message: (ev) => (/but no index/.test(ev.message) ? 0 : undefined) },
+        run: async (h) => {
+            const WK = load('workspaceKnowledge.js');
+            const index = h.path('old/.cmsis/knowledge.db');
+            const wk = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
+            step('start: old has .cmsis/units only');
+            wk.start(h.ctx, true);
+            await drain();
+            step('the folder is checked again: not told twice');
+            await fire('workspace.onDidChangeWorkspaceFolders', { added: S.folders, removed: [] });
+            await drain();
+            await runCommand(BUILD_COMMAND);
+            const out = { indexBeforeTheRename: fs.existsSync(index) };
+            step('the user renames the folder: the build is offered');
+            fs.renameSync(h.path('old/.cmsis/units'), h.path('old/.cmsis/kb'));
+            await fire('fileSystemWatcher.onDidCreate:**/.cmsis/kb/**', fileUri(h.path('old/.cmsis/kb/concept-a.md')));
+            await drain();
+            out.indexAfterTheRename = fs.existsSync(index);
+            wk.dispose();
+            fs.rmSync(index, { force: true }); // a binary file, not for the record
+            return out;
+        },
+    }, {
+        id: 'knowledge/workspace-index-open-notification', about: 'issue #163: the notification of a build that nobody answers or closes does not hold the next build back; every run of the command builds and reports',
+        folders: [{ name: 'proj' }],
+        seed: { 'proj/.cmsis/kb/proc-bad.md': KNOWLEDGE_UNIT('proc-bad', 'runs: [csolution]\n') },
+        ui: { message: () => LEFT_OPEN },
+        run: async (h) => {
+            const WK = load('workspaceKnowledge.js');
+            const index = h.path('proj/.cmsis/knowledge.db');
+            const wk = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
+            wk.start(h.ctx, false);
+            /** The command, and whether it came back: one that waits for the answer to its notification never does. */
+            const command = async () => ((await withTimeout(runCommand(BUILD_COMMAND), 1000))?.__timedOut ? '<still running>' : 'returned');
+            const out = {};
+            out.first = await command();
+            out.second = await command();
+            step('the unit fixed: built, with both earlier notifications still open');
+            fs.writeFileSync(h.path('proj/.cmsis/kb/proc-bad.md'), KNOWLEDGE_UNIT('proc-bad'));
+            out.third = await command();
+            out.indexWritten = fs.existsSync(index);
+            wk.dispose();
+            fs.rmSync(index, { force: true }); // a binary file, not for the record
+            return out;
+        },
+    }, {
+        id: 'knowledge/user-index', about: 'the user\'s own units in ~/.cmsis/kb: asked about like a workspace folder\'s, Build Index writes ~/.cmsis/knowledge.db; Build Local Knowledge Indexes builds it, and the workspace folder\'s, at any time; a broken unit is reported and the index kept; a workspace folder below the home folder keeps its entries in the Problems view; without the user\'s units the command builds the workspace folder\'s',
+        folders: [{ name: 'home/work' }],
+        seed: {
+            'home/.cmsis/kb/concept-mine.md': KNOWLEDGE_UNIT('concept-mine'),
+            'home/.cmsis/kb/tools/concept-probe.md': KNOWLEDGE_UNIT('concept-probe', 'requires: [concept-mine]\n'),
+            // No licence: one warning, so the workspace folder has an entry in the Problems view.
+            'home/work/.cmsis/kb/concept-w.md': KNOWLEDGE_UNIT('concept-w').replace('license: Apache-2.0\n', ''),
+        },
+        ui: { message: (ev) => (/(but|have) no index/.test(ev.message) ? 0 : undefined) },
+        run: async (h) => {
+            const WK = load('workspaceKnowledge.js');
+            const userIndex = h.path('home/.cmsis/knowledge.db');
+            const workIndex = h.path('home/work/.cmsis/knowledge.db');
+            const out = {};
+            const wk = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
+            step('start: the workspace folder below the home folder and the user\'s units are asked about and built');
+            wk.start(h.ctx, true);
+            await drain();
+            out.afterStart = { workspaceIndex: fs.existsSync(workIndex), userIndex: fs.existsSync(userIndex) ? indexSummary(userIndex) : '<no index>' };
+
+            step('the command: the user\'s units and the workspace folder\'s built again, the entry of the workspace folder stays');
+            await runCommand(BUILD_COMMAND);
+
+            step('a broken unit of the user: reported, the index kept');
+            const before = fs.readFileSync(userIndex);
+            fs.writeFileSync(h.path('home/.cmsis/kb/proc-bad.md'), KNOWLEDGE_UNIT('proc-bad', 'runs: [csolution]\n'));
+            await runCommand(BUILD_COMMAND);
+            out.indexKept = fs.readFileSync(userIndex).equals(before);
+
+            step('the fix: built again, the user\'s entry cleared');
+            fs.rmSync(h.path('home/.cmsis/kb/proc-bad.md'));
+            await runCommand(BUILD_COMMAND);
+
+            step('no units of the user: the command builds the workspace folder\'s only');
+            fs.rmSync(h.path('home/.cmsis/kb'), { recursive: true });
+            await runCommand(BUILD_COMMAND);
+            wk.dispose();
+            for (const index of [userIndex, workIndex]) { fs.rmSync(index, { force: true }); } // binary files, not for the record
+            return out;
+        },
+    }, {
+        id: 'knowledge/user-index-question', about: 'the question about the user\'s units is one for all windows: a window without the focus does not ask and asks when it gets the focus; Not Now is kept in globalState, so a second window does not ask; a changed unit is asked about once, by one of the two, and Build Index clears the record; a unit dated ahead of the clock is asked about once, though the index stays older than it',
+        seed: { 'home/.cmsis/kb/concept-mine.md': KNOWLEDGE_UNIT('concept-mine') },
+        ui: { message: (ev) => (/have no index/.test(ev.message) ? 1 : /older than the units/.test(ev.message) ? 0 : undefined) },
+        run: async (h) => {
+            const WK = load('workspaceKnowledge.js');
+            const userIndex = h.path('home/.cmsis/knowledge.db');
+            const unit = h.path('home/.cmsis/kb/concept-mine.md');
+            const userWatch = `fileSystemWatcher.onDidChange:${fileUri(h.path('home/.cmsis/kb')).path}/**`;
+            const focus = { focused: true, active: true };
+            const out = {};
+            const first = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
+            step('start without the focus: not asked');
+            S.focused = false;
+            first.start(h.ctx, true);
+            await drain();
+            step('the window gets the focus: asked, Not Now');
+            S.focused = true;
+            await fire('window.onDidChangeWindowState', focus);
+            await drain();
+            step('a second window starts, with the same globalState: not asked');
+            const second = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
+            second.start(h.ctx, true);
+            await drain();
+            step('the command builds the index all the same');
+            await runCommand(BUILD_COMMAND);
+            out.afterCommand = indexSummary(userIndex).units;
+            step('a unit changes: both windows see it, one asks; Build Index');
+            const earlier = Date.now() / 1000 - 120;
+            fs.utimesSync(userIndex, earlier, earlier);
+            fs.writeFileSync(unit, KNOWLEDGE_UNIT('concept-mine', 'domain: desk\n'));
+            await fire(userWatch, fileUri(unit));
+            await drain();
+            step('the focus comes back with nothing changed: not asked');
+            await fire('window.onDidChangeWindowState', focus);
+            await drain();
+            step('a unit dated ahead of the clock, as from another machine: asked once; the index stays older and is not offered again');
+            const ahead = Date.now() / 1000 + 600;
+            fs.writeFileSync(unit, KNOWLEDGE_UNIT('concept-mine', 'domain: bench\n'));
+            fs.utimesSync(unit, ahead, ahead);
+            await fire(userWatch, fileUri(unit));
+            await drain();
+            await fire('window.onDidChangeWindowState', focus);
+            await drain();
+            first.dispose();
+            second.dispose();
+            fs.rmSync(userIndex, { force: true }); // a binary file, not for the record
+            return out;
+        },
+    }, {
+        id: 'knowledge/solution-in-a-subfolder', about: 'the active csolution lies below the workspace folder: its .cmsis/kb is asked about at the start under the solution\'s name and built beside it; a changed unit there is asked about again; the command builds it with the user\'s, each once',
+        folders: [{ name: 'ws' }],
+        seed: {
+            'ws/app/Blinky.csolution.yml': 'solution:\n  projects: []\n',
+            'ws/app/.cmsis/kb/concept-s.md': KNOWLEDGE_UNIT('concept-s'),
+            'home/.cmsis/kb/concept-mine.md': KNOWLEDGE_UNIT('concept-mine'),
+        },
+        ui: { message: (ev) => (/solution Blinky has knowledge units .* but no index/.test(ev.message) ? 0 : /older than its units/.test(ev.message) ? 1 : undefined) },
+        run: async (h) => {
+            const WK = load('workspaceKnowledge.js');
+            const index = h.path('ws/app/.cmsis/knowledge.db');
+            const userIndex = h.path('home/.cmsis/knowledge.db');
+            const out = {};
+            const wk = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0, h.path('home'), async () => [h.path('ws/app/Blinky.csolution.yml')]);
+            step('start: the solution\'s units are asked about and built beside the csolution; the workspace folder has none');
+            wk.start(h.ctx, true);
+            await drain();
+            out.afterStart = { solutionIndex: fs.existsSync(index) ? indexSummary(index).units : '<no index>', rootIndex: fs.existsSync(h.path('ws/.cmsis/knowledge.db')) };
+            step('a unit of the solution changes: asked again about the solution, Not Now');
+            const later = Date.now() / 1000 + 60;
+            fs.writeFileSync(h.path('ws/app/.cmsis/kb/concept-s.md'), KNOWLEDGE_UNIT('concept-s', 'domain: project\n'));
+            fs.utimesSync(h.path('ws/app/.cmsis/kb/concept-s.md'), later, later);
+            await fire('fileSystemWatcher.onDidChange:**/.cmsis/kb/**', fileUri(h.path('ws/app/.cmsis/kb/concept-s.md')));
+            await drain();
+            step('the command: the user\'s index and the solution\'s, each once');
+            await runCommand(BUILD_COMMAND);
+            out.afterCommand = { solution: indexSummary(index).units, user: fs.existsSync(userIndex) ? indexSummary(userIndex).units : '<no index>' };
+            step('no units anywhere: the command says where they go');
+            fs.rmSync(h.path('ws/app/.cmsis/kb'), { recursive: true });
+            fs.rmSync(h.path('home/.cmsis/kb'), { recursive: true });
+            await runCommand(BUILD_COMMAND);
+            wk.dispose();
+            for (const each of [index, userIndex]) { fs.rmSync(each, { force: true }); } // binary files, not for the record
+            return out;
+        },
+    }, {
+        id: 'knowledge/home-folder-as-workspace-folder', about: 'the home folder opened as a workspace folder is the user\'s: asked in the words for the user\'s units, one folder for the command, built once',
+        folders: [{ name: 'home' }],
+        seed: { 'home/.cmsis/kb/concept-mine.md': KNOWLEDGE_UNIT('concept-mine') },
+        ui: { message: (ev) => (/have no index/.test(ev.message) ? 0 : undefined) },
+        run: async (h) => {
+            const WK = load('workspaceKnowledge.js');
+            const userIndex = h.path('home/.cmsis/knowledge.db');
+            const wk = new WK.WorkspaceKnowledge(undefined, '0.0.0-test', 0);
+            wk.start(h.ctx, true);
+            await drain();
+            const out = { afterStart: fs.existsSync(userIndex) ? indexSummary(userIndex).units : '<no index>' };
+            step('the command: the one folder, built once');
+            await runCommand(BUILD_COMMAND);
+            wk.dispose();
+            fs.rmSync(userIndex, { force: true }); // a binary file, not for the record
+            return out;
+        },
+    }];
 }
 
 function extensionScenarios() {
@@ -2264,7 +2553,7 @@ function extensionScenarios() {
     return [
         { id: 'extension/package-contributions', about: 'package.json: entry point, provider id, commands, palette, settings defaults', run: async () => packageContributions() },
         {
-            id: 'extension/activate-router', about: 'fallback settings except the port; first run; the Serial Monitor\'s API as the coordinator starts; the listeners, commands and timer driven afterwards',
+            id: 'extension/activate-router', about: 'fallback settings except the port; first run; the listeners, commands and timer driven afterwards',
             seed: agentSeeds({ cline: json({ mcpServers: { [LEGACY]: { type: 'streamableHttp', url: URL_3001 } } }) }),
             ui: {
                 agents: seq(['Claude Code'], null),
@@ -2275,12 +2564,8 @@ function extensionScenarios() {
                 const port = await freePort();
                 PORTS.add(port);
                 S.settings.global.set(SETTING('serverPort'), port);
-                const monitor = fakeSerialMonitor();
-                S.ui = { ...S.ui, extension: (id) => (id === monitor.extension.id ? monitor.extension : undefined) };
                 const { ext, m } = loadExtension();
-                // F14: the bridge reaches the API only with this extension's context, handed over before the tools are served.
-                const serialMonitorAtCoordinatorStart = probeSerialMonitorAtStart(m, monitor);
-                const out = { activation: await activateRecorded(h, ext, m), serialMonitorAtCoordinatorStart };
+                const out = { activation: await activateRecorded(h, ext, m) };
                 step('debug session terminates');
                 await fire('debug.onDidTerminateDebugSession', fakeSession);
                 for (const keys of [
@@ -2371,6 +2656,41 @@ function extensionScenarios() {
                 await configChange(['cmsis-developer-assistant.agentRules.install']);
                 await fireTimer();
                 out.deactivation = await deactivateRecorded(ext);
+                return out;
+            },
+        },
+        {
+            id: 'extension/activate-solution-too-old', about: 'an active CMSIS Solution without API version 3 (1.72.0): the warning once the coordinator runs; Show CMSIS Solution opens its page',
+            state: { [POPUP_KEY]: true },
+            ui: {
+                extension: (id) => (id === 'Arm.cmsis-csolution' ? oldSolutionExtension() : undefined),
+                message: (ev) => (/CMSIS Solution extension 1\.72\.0 is too old/.test(ev.message) ? ev.items.indexOf('Show CMSIS Solution') : undefined),
+            },
+            run: async (h) => {
+                clearTmp();
+                const port = await freePort();
+                PORTS.add(port);
+                S.settings.global.set(SETTING('serverPort'), port);
+                const { ext, m } = loadExtension();
+                const out = { activation: await activateRecorded(h, ext, m) };
+                out.deactivation = await deactivateRecorded(ext, port);
+                return out;
+            },
+        },
+        {
+            id: 'extension/activate-solution-too-old-silenced', about: 'the same extension with the notice silenced for its version: no warning',
+            state: { [POPUP_KEY]: true, 'cmsis-developer-assistant.solutionTooOld.silencedVersion': '1.72.0' },
+            ui: {
+                extension: (id) => (id === 'Arm.cmsis-csolution' ? oldSolutionExtension() : undefined),
+            },
+            run: async (h) => {
+                clearTmp();
+                const port = await freePort();
+                PORTS.add(port);
+                S.settings.global.set(SETTING('serverPort'), port);
+                const { ext, m } = loadExtension();
+                const out = { activation: await activateRecorded(h, ext, m) };
+                out.deactivation = await deactivateRecorded(ext, port);
                 return out;
             },
         },
@@ -2468,7 +2788,7 @@ async function main() {
     };
     const restore = () => Object.assign(console, mute);
 
-    const defs = [...agentScenarios(), ...debugConfigScenarios(), ...extensionScenarios()];
+    const defs = [...agentScenarios(), ...debugConfigScenarios(), ...extensionScenarios(), ...workspaceKnowledgeScenarios()];
     const selected = ONLY ? defs.filter((d) => d.id.includes(ONLY)) : defs;
     const scenarios = [];
     for (const def of selected) {

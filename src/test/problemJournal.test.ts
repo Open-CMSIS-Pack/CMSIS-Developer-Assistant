@@ -365,7 +365,7 @@ suite('Problem feed', () => {
         assert.strictEqual(await local.debug.handleGetThreads({}), 'threads', 'the failure showed the error');
         journal.append(problem({ message: 'while nobody looked' }));
         // Counted since the agent last looked (never): the error the failure showed, and this one.
-        assert.strictEqual(await local.serial('handleStatus'), `serial handleStatus\n\n${newErrorsNote(2, 1)}`);
+        assert.strictEqual(await local.serial('handleRead'), `serial handleRead\n\n${newErrorsNote(2, 1)}`);
         await assert.rejects(local.debug.handleStepOver({}), /handleStepOver is not implemented/);
         assert.strictEqual(local.packDocs, undefined);
     });

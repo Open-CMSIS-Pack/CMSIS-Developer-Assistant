@@ -1,0 +1,68 @@
+[?9001h[?1004h[?25l[2J[m[HC:/Users/username/cda-vm-raw/blinky/Blinky.csolution.yml - warning]0;c:\Users\username\.vscode\extensions\arm.cmsis-csolution-1.74.0-win32-arm64\tools\cmsis-toolbox\bin\cbuild.exe[?25h csolution: solution created for unknown tool: ARM::V2M_MPS3_SSE_300_BSP@1.5.0
+warning csolution: 'compiler' setting in cdefault.yml will be deprecated in CMSIS-Toolbox 3.0.0
+warning csolution: customization of intermediate directory 'intdir' is ignored by the cbuild2cmake backend
+warning csolution: customization of intermediate directory 'intdir' is ignored by the cbuild2cmake backend
+warning csolution: file 'C:/Users/username/cda-vm-raw/blinky/.cmsis/Blinky+MPS3.dbgconf' not found; use --update-rte
++------------------------------------------
+(1/1) Building context: "Blinky.Debug+MPS3"
+CMake 4.2.1 or newer is recommended for CMSIS-Toolbox. You are using CMake 3.31.12.
+warning cbuild: use Ninja 1.11.1 or higher for less verbose output
+Using GCC V13.3.1 compiler, from: 'c:/Users/username/.vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/bin'
+[?25l[2J[H[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[H]0;c:\Users\username\.vcpkg\artifacts\fd3d78d7\tools.kitware.cmake\3.31.12\bin\cmake.exe[?25h[?25l[0/11] Creating directories for 'Blinky.Debug+MPS3'                             [H[?25h[?25l[1/11] No download step for 'Blinky.Debug+MPS3'                                 [H[?25h[?25l[2/11] No update step for 'Blinky.Debug+MPS3'                                   [H[?25h[?25l[3/11] No patch step for 'Blinky.Debug+MPS3'                                    [H[?25h[?25l[4/11] Performing configure step for 'Blinky.Debug+MPS3'                        [H[?25h[5/11] Performing build step for 'Blinky.Debug+MPS3'[K
+[38;5;12mBuilding CMake target 'Blinky.Debug+MPS3'[m
+Using compiler: GCC V13.3.1
+[0/16] Building C object CMakeFiles/Gr.../cda-vm-raw/blinky/Blinky/Blinky.c.obj [4;1H[0/16] Building C object CMakeFiles/AR...0.0/source/gcc/retarget_syscalls.c.obj [4;1H[0/16] Building C object CMakeFiles/AR...ice_Definition/device_definition.c.obj [4;1H[?25l[?25l[?25l[1/16] Building C object CMakeFiles/Gr...me/cda-vm-raw/blinky/Blinky/main.c.obj [31m
+FAILED: [mCMakeFiles/Group_Main.dir/C_/Users/username/cda-vm-raw/blinky/Blinky/main.c.obj 
+c:\Users\username\.vcpkg\artifacts\fd3d78d7\compilers.arm.arm.none.eabi.gcc\13.3.1\bin\arm-none-eabi-gcc.exe -D_RTE_ -IC:/Users/username/cda-vm-raw/blinky/Blinky/RTE/_Debug_MPS3 -IC:/Users/username/cda-vm-raw/blinky/Blinky/RTE/Device/SSE-300-MPS3 -IC:/Users/username/AppData/Local/Arm/Packs/ARM/CMSIS-Compiler/2.0.0/include -IC:/Users/username/AppData/Local/Arm/Packs/ARM/CMSIS/6.0.0/CMSIS/Core/Include -IC:/Users/username/AppData/Local/Arm/Packs/ARM/CMSIS/6.0.0/CMSIS/Driver/Include -IC:/Users/username/AppData/Local/Arm/Packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Board/Device_Definition -IC:/Users/username/AppData/Local/Arm/Packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Board/Platform -IC:/Users/username/AppData/Local/Arm/Packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/CMSIS_Driver -IC:/Users/username/AppData/Local/Arm/Packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/CMSIS_Driver/Config -IC:/Users/username/AppData/Local/Arm/Packs/ARM/V2M_MPS3_SSE_300_BSP/1.5.0/Device/Include -IC:/Users/username/cda-vm-raw/blinky/Blinky/API/Include -isystem C:/Users/username/.vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/lib/gcc/arm-none-eabi/13.3.1/include -isystem C:/Users/username/.vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/lib/gcc/arm-none-eabi/13.3.1/include-fixed -isystem C:/Users/username/.vcpkg/artifacts/fd3d78d7/compilers.arm.arm.none.eabi.gcc/13.3.1/arm-none-eabi/include -mcpu=cortex-m55 -mfloat-abi=hard -std=gnu11 -masm-syntax-u[24;1H
+[23;80Hunified -fomit-frame-pointer -fdiagnostics-color=always -g3 -O0 -MD -MT CMakeFile[24;1H[?25h
+[23;80Hes/Group_Main.dir/C_/Users/username/cda-vm-raw/blinky/Blinky/main.c.obj -MF CMake[24;1H[?25h
+[23;80HeFiles\Group_Main.dir\C_\Users\username\cda-vm-raw\blinky\Blinky\main.c.obj.d -o [24;1H[?25h[?25l
+[23;80H CMakeFiles/Group_Main.dir/C_/Users/username/cda-vm-raw/blinky/Blinky/main.c.obj [?25h[?25l
+[23;80H -c C:/Users/username/cda-vm-raw/blinky/Blinky/main.c
+[1mC:/Users/username/cda-vm-raw/blinky/Blinky/main.c:34:24:[22m [31m[1merror: [mexpected express[24;1H
+[23;80Hsion before '[1m;[22m' token[K[?25h
+   34 | int vm_check_planted = [31m[1m;[m[K
+      |[31m[1m[24C^[m[K
+[5/16] Building C object CMakeFiles/AR...ice_Definition/device_definition.c.obj [24;1H[6/16] Building C object CMakeFiles/AR.../1.5.0/CMSIS_Driver/Driver_USART.c.obj [24;1H[?25l[?25l[?25l[?25l[?25l
+ninja: build stopped: subcommand failed.
+[31mFAILED: [mBlinky.Debug+MPS3/src/Blinky.Debug+MPS3-stamp/Blinky.Debug+MPS3-build C:[24;1H
+[23;80H:/Users/username/cda-vm-raw/blinky/build/MPS3/GCC/Debug/Blinky/outdir/Blinky.elf [24;1H[?25h
+[23;80H C:/Users/username/cda-vm-raw/blinky/build/MPS3/GCC/Debug/Blinky/outdir/compile_c[24;1H[?25h
+[23;80Hcommands.json C:/Users/username/cda-vm-raw/blinky/build/MPS3/GCC/Debug/Blinky/out[24;1H[?25h
+[23;80Htdir/compile_macros_c.h C:/Users/username/cda-vm-raw/blinky/build/MPS3/GCC/Debug/[24;1H[?25h
+[23;80H/Blinky/outdir/compile_macros_cxx.h C:/Users/username/cda-vm-raw/blinky/tmp/MPS3/[24;1H[?25h[?25l[?25l[?25l[?25l[?25l[?25l
+[23;80H/default/Blinky.Debug+MPS3/src/Blinky.Debug+MPS3-stamp/Blinky.Debug+MPS3-build   [?25h
+C:\WINDOWS\system32\cmd.exe /C "cd /D C:\Users\username\cda-vm-raw\blinky\tmp\MP[24;1H
+[23;80HPS3\default\1 && C:\Users\username\.vcpkg\artifacts\fd3d78d7\tools.kitware.cmake\[24;1H[?25h
+[23;80H\3.31.12\bin\cmake.exe -E cmake_echo_color --blue --bold "Building CMake target '[24;1H[?25h
+[23;80H'Blinky.Debug+MPS3'" && C:\Users\username\.vcpkg\artifacts\fd3d78d7\tools.kitware[24;1H[?25h
+[23;80He.cmake\3.31.12\bin\cmake.exe -E echo "Using compiler: GCC V13.3.1" && C:\Users\u[24;1H[?25h
+[23;80Husername\.vcpkg\artifacts\fd3d78d7\tools.kitware.cmake\3.31.12\bin\cmake.exe --bu[24;1H[?25h[?25l
+[23;80Huild C:/Users/username/cda-vm-raw/blinky/tmp/MPS3/default/1"[?25h
+ninja: build stopped: subcommand failed.
++------------------------------------------------------------
+Build summary: 0 succeeded, 1 failed - Time Elapsed: 00:00:01
++============================================================

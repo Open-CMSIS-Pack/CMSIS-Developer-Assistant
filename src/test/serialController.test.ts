@@ -157,8 +157,8 @@ suite('serialController follows the port (#49)', () => {
         await controller.read({ waitMs: 2000, consume: false });
         await unplug(created[0]);
 
-        const status = await handler.handleStatus();
-        assert.ok(status.startsWith('Owned serial: closed (COM7 disconnected at 10:42:07), 5 byte(s) still buffered\n'), status);
+        const status = (await handler.handleListPorts()).split('\n').at(-1);
+        assert.strictEqual(status, 'Owned serial: closed (COM7 disconnected at 10:42:07), 5 byte(s) still buffered');
         assert.strictEqual(await handler.handleRead({}),
             'Serial RX (owned): 5 byte(s)\nThe owned port is closed: COM7 disconnected at 10:42:07. Reopen it with serial_open.\n--- text ---\nhello');
         assert.strictEqual(await handler.handleRead({}),
@@ -280,10 +280,10 @@ suite('serial release rules (#49)', () => {
             failure instanceof ToolError && failure.code === 'PORT_CLOSED'
                 && failure.message === `No serial port open: ${why}. Reopen it with serial_open.`);
         assert.strictEqual(await handler.handleClose(), `No owned serial port was open (${why}).`);
-        assert.ok((await handler.handleStatus()).startsWith(`Owned serial: closed (${why})\n`));
+        assert.ok((await handler.handleListPorts()).endsWith(`\nOwned serial: closed (${why})`));
     });
 
-    test('serial_read, serial_write, serial_status and serial_clear_buffer restart the idle time; bytes from the board do not', async () => {
+    test('serial_read, serial_write and serial_list_ports restart the idle time; bytes from the board do not', async () => {
         const serial = mockSerial();
         const handler = new SerialHandler(serial.controller, { idleCloseSeconds: () => 300 });
         SerialPortMock.binding.createPort('/dev/ttyACM0');
@@ -291,8 +291,7 @@ suite('serial release rules (#49)', () => {
         const calls: Array<() => Promise<unknown>> = [
             () => handler.handleRead({}),
             () => handler.handleWrite({ data: 'help', appendNewline: true }),
-            () => handler.handleStatus(),
-            () => handler.handleClearBuffer({}),
+            () => handler.handleListPorts(),
         ];
         for (const call of calls) {
             serial.time.advanceSeconds(200);

@@ -15,8 +15,9 @@
  */
 
 /**
- * Fetching web documents into the store — only ever on an explicit
- * `fetch_doc` call.
+ * Resolving and downloading web documents — only ever on an explicit
+ * `fetch_doc` call. The document service keeps what is downloaded; this
+ * module only says what a URL is and brings its PDF.
  *
  * arm.com: `developer.arm.com/documentation/<id>` is a JavaScript-only page,
  * which is what defeats agents; the service behind it is open. The
@@ -36,7 +37,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { ArmDocRef, armDocApiUrl, parseArmDocUrl } from './armDocs';
 import { PackDocsLog } from './host';
-import { FetchRecord, PageStore } from './pageStore';
+import type { FetchRecord } from './pageStore';
 import { DocRef } from './pdscBooks';
 
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
@@ -310,6 +311,41 @@ export const directPdfResolver: DocResolver = {
     },
 };
 
+/** How many bytes the ranged GET of a direct link asks for and reads. */
+const PEEK_BYTES = 1024;
+
+/**
+ * The size of the whole file a GET answer announces: the total of a
+ * `Content-Range` (206), else the `Content-Length` of a full answer (200).
+ * Undefined when the answer names none.
+ */
+function announcedTotal(res: Response): number | undefined {
+    const range = /\/(\d+)\s*$/.exec(res.headers.get('content-range') ?? '');
+    if (range) { return Number(range[1]); }
+    if (res.status === 206) { return undefined; }
+    const length = res.headers.get('content-length');
+    return length !== null && /^\d+$/.test(length.trim()) ? Number(length) : undefined;
+}
+
+/** At most `limit` bytes of the body; the rest of the stream is cancelled, never buffered. */
+async function firstBytes(res: Response, limit: number): Promise<Buffer> {
+    if (!res.body) { return Buffer.alloc(0); }
+    const reader = res.body.getReader();
+    const chunks: Buffer[] = [];
+    let got = 0;
+    try {
+        while (got < limit) {
+            const { done, value } = await reader.read();
+            if (done) { break; }
+            chunks.push(Buffer.from(value));
+            got += value.byteLength;
+        }
+    } finally {
+        void reader.cancel().catch(() => undefined);
+    }
+    return Buffer.concat(chunks).subarray(0, limit);
+}
+
 /** A direct PDF link: HEAD first, else the first bytes of a ranged GET, decide whether it is a PDF the size limit allows. */
 async function resolveDirect(url: string, doc: DocRef, ctx: ResolveContext): Promise<ResolveResult> {
     const filename = path.basename(new URL(url).pathname) || 'document.pdf';
@@ -334,10 +370,16 @@ async function resolveDirect(url: string, doc: DocRef, ctx: ResolveContext): Pro
     }
     // No usable HEAD: peek at the first bytes.
     try {
-        const res = await fetchGuarded(url, { headers: headers(ctx, 'application/pdf,*/*', { Range: 'bytes=0-1023' }), signal: signal(ctx) }, ctx);
+        const res = await fetchGuarded(url, { headers: headers(ctx, 'application/pdf,*/*', { Range: `bytes=0-${PEEK_BYTES - 1}` }), signal: signal(ctx) }, ctx);
         if (!res.ok) { return { error: `${url} answered HTTP ${res.status}` }; }
         const type = (res.headers.get('content-type') ?? '').toLowerCase();
-        const buf = Buffer.from(await res.arrayBuffer());
+        // A server that ignores Range sends the whole file: its size is checked, and only the first bytes are read.
+        const total = announcedTotal(res);
+        if (total !== undefined && total > ctx.maxBytes) {
+            void res.body?.cancel().catch(() => undefined);
+            return { error: `${url} is ${(total / 1024 / 1024).toFixed(0)} MB, above the maxPdfMb limit` };
+        }
+        const buf = await firstBytes(res, PEEK_BYTES);
         if (buf.subarray(0, 5).toString('latin1') === '%PDF-') { return ok(); }
         if (type.includes('text/html') || buf.subarray(0, 512).toString('latin1').toLowerCase().includes('<html')) {
             return { error: `${url} is a web page, not a PDF — open the link in a browser and download the PDF into the workspace docs folder` };
@@ -354,7 +396,14 @@ export const resolvers: DocResolver[] = [armResolver, directPdfResolver];
 
 export interface Downloaded { bytes: number; sha256: string; ms: number }
 
-/** Stream a PDF to `dest` (via `dest.part`), refusing non-PDF bodies and anything above `maxBytes`. */
+/**
+ * Stream a PDF to `dest`, refusing non-PDF bodies and anything above
+ * `maxBytes`. The bytes go to a partial file of this attempt alone
+ * (`<dest>.<pid>.<random>.part`), renamed over `dest` when it is whole: two
+ * downloads of one document at once, from two windows or two calls, neither
+ * write into each other's file nor remove it, and the copy is always one
+ * attempt's bytes.
+ */
 export async function downloadPdf(url: string, dest: string, ctx: ResolveContext): Promise<Downloaded> {
     const t0 = Date.now();
     const controller = new AbortController();
@@ -362,7 +411,7 @@ export async function downloadPdf(url: string, dest: string, ctx: ResolveContext
     const stop = (): void => controller.abort();
     ctx.signal?.addEventListener('abort', stop, { once: true });
     if (ctx.signal?.aborted) { controller.abort(); }
-    const part = `${dest}.part`;
+    const part = `${dest}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.part`;
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     const out = fs.createWriteStream(part);
     // Observed from the first byte: a stream error mid-download (full disk,
@@ -404,7 +453,7 @@ export async function downloadPdf(url: string, dest: string, ctx: ResolveContext
         return { bytes, sha256: hash.digest('hex'), ms };
     } catch (e) {
         controller.abort();
-        // The stream opens the .part file asynchronously. Destroy it and wait
+        // The stream opens its .part file asynchronously. Destroy it and wait
         // for 'close' before unlinking: an open that completes after the
         // unlink would leave the file behind (seen on a slow macOS runner).
         await new Promise<void>(resolve => {
@@ -428,11 +477,12 @@ export type FetchOutcome =
     | { ok: false; error: string; resolved?: ResolvedDoc; resolver?: string };
 
 /**
- * Resolve and download one web document into the store. On success the
- * DocRef points at the cached file (`path`, `cached`, `revision`, `format`)
- * and `fetch.json` records the provenance; the caller indexes it.
+ * Resolve one web document: whether it is a PDF or published as HTML only,
+ * its title and its edition, all taken into the DocRef. Nothing is
+ * downloaded and nothing is kept: the document service downloads
+ * (`documentEngine.ts`) and records what it found.
  */
-export async function fetchDocument(doc: DocRef, store: PageStore, ctx: ResolveContext): Promise<FetchOutcome> {
+export async function resolveDocument(doc: DocRef, ctx: ResolveContext): Promise<{ ok: true; resolved: ResolvedDoc; resolver: string } | Extract<FetchOutcome, { ok: false }>> {
     if (doc.source !== 'web') { return { ok: false, error: `${doc.id} is not a web document` }; }
     const resolver = resolvers.find(r => r.matches(doc));
     if (!resolver) { return { ok: false, error: `${doc.id}: no way to fetch ${doc.url ?? 'a document without URL'}` }; }
@@ -443,48 +493,10 @@ export async function fetchDocument(doc: DocRef, store: PageStore, ctx: ResolveC
     if (resolved.versionLabel) { doc.revision = resolved.versionLabel; }
     doc.format = resolved.kind;
     if (doc.arm && resolved.version) { doc.arm = { ...doc.arm, resolvedVersion: resolved.version, versionLabel: resolved.versionLabel }; }
+    return { ok: true, resolved, resolver: resolver.name };
+}
 
-    const p = store.paths(doc);
-    if (resolved.kind === 'html') {
-        // Remember the outcome so the listing can say "HTML" without asking again.
-        fs.mkdirSync(p.dir, { recursive: true });
-        const record: FetchRecord = {
-            version: 1, docId: doc.id, sourceUrl: doc.url ?? '', resolver: resolver.name, kind: 'html', title: doc.title,
-            ...(resolved.version ? { resolvedVersion: resolved.version } : {}),
-            ...(resolved.versionLabel ? { versionLabel: resolved.versionLabel } : {}),
-            ...(resolved.contentFormat ? { contentFormat: resolved.contentFormat } : {}),
-            downloadUrl: resolved.docJsonUrl ?? '', bytes: 0, sha256: '', fetchedAt: new Date().toISOString(), userAgent: ctx.userAgent,
-        };
-        fs.writeFileSync(p.fetchRecord, JSON.stringify(record, null, 2));
-        return { ok: false, resolved, resolver: resolver.name, error: `${doc.id} is published as HTML on arm.com (${resolved.contentFormat ?? 'HTML'}); this version fetches PDFs only` };
-    }
-    let downloaded: Downloaded;
-    try {
-        downloaded = await downloadPdf(resolved.downloadUrl!, p.download, ctx);
-    } catch (e) {
-        return { ok: false, resolved, resolver: resolver.name, error: e instanceof Error ? e.message : String(e) };
-    }
-    const record: FetchRecord = {
-        version: 1,
-        docId: doc.id,
-        sourceUrl: doc.url ?? '',
-        resolver: resolver.name,
-        kind: 'pdf',
-        title: doc.title,
-        ...(resolved.version ? { resolvedVersion: resolved.version } : {}),
-        ...(resolved.versionLabel ? { versionLabel: resolved.versionLabel } : {}),
-        ...(resolved.contentFormat ? { contentFormat: resolved.contentFormat } : {}),
-        ...(resolved.filename ? { filename: resolved.filename } : {}),
-        downloadUrl: resolved.downloadUrl!,
-        bytes: downloaded.bytes,
-        sha256: downloaded.sha256,
-        fetchedAt: new Date().toISOString(),
-        userAgent: ctx.userAgent,
-    };
-    fs.writeFileSync(p.fetchRecord, JSON.stringify(record, null, 2));
-    doc.path = p.download;
-    doc.cached = true;
-    doc.indexed = false;
-    doc.sizeBytes = downloaded.bytes;
-    return { ok: true, record, resolved, resolver: resolver.name };
+/** What `fetch_doc` answers for a document that is published as HTML only. */
+export function htmlOnlyOutcome(doc: DocRef, resolved: ResolvedDoc, resolver: string): Extract<FetchOutcome, { ok: false }> {
+    return { ok: false, resolved, resolver, error: `${doc.id} is published as HTML on arm.com (${resolved.contentFormat ?? 'HTML'}); this version fetches PDFs only` };
 }

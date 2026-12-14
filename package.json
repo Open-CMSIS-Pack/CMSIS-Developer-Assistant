@@ -2,7 +2,7 @@
   "name": "cmsis-developer-assistant",
   "displayName": "CMSIS Developer Assistant",
   "description": "Enable AI coding agents to develop and debug CMSIS projects with AI skills and MCP tools.",
-  "version": "2.8.0",
+  "version": "2.10.0",
   "publisher": "arm",
   "license": "Apache-2.0 OR MIT",
   "homepage": "https://github.com/Open-CMSIS-Pack/CMSIS-Developer-Assistant",
@@ -45,7 +45,9 @@
     "AI",
     "Programming Languages"
   ],
-  "extensionDependencies": [],
+  "extensionDependencies": [
+    "Arm.cmsis-csolution"
+  ],
   "extensionPack": [],
   "repository": {
     "type": "git",
@@ -110,9 +112,39 @@
         "category": "CMSIS Developer Assistant"
       },
       {
-        "command": "cmsis-developer-assistant.openUserDocsFolder",
-        "title": "Open User Documents Folder",
-        "category": "CMSIS Developer Assistant"
+        "command": "cmsis-developer-assistant.targetDocs.refresh",
+        "title": "Refresh",
+        "category": "CMSIS Developer Assistant",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "cmsis-developer-assistant.targetDocs.add",
+        "title": "Add Document…",
+        "category": "CMSIS Developer Assistant",
+        "icon": "$(add)"
+      },
+      {
+        "command": "cmsis-developer-assistant.targetDocs.download",
+        "title": "Download",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "cmsis-developer-assistant.targetDocs.import",
+        "title": "Import a File for This Document…"
+      },
+      {
+        "command": "cmsis-developer-assistant.targetDocs.openSource",
+        "title": "Open the Vendor Page",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "cmsis-developer-assistant.targetDocs.dismiss",
+        "title": "Dismiss the Agent's Request"
+      },
+      {
+        "command": "cmsis-developer-assistant.targetDocs.remove",
+        "title": "Remove",
+        "icon": "$(trash)"
       },
       {
         "command": "cmsis-developer-assistant.openPackDocsPanel",
@@ -125,13 +157,88 @@
         "category": "CMSIS Developer Assistant"
       },
       {
+        "command": "cmsis-developer-assistant.buildLocalKnowledgeIndexes",
+        "title": "Build Local Knowledge Indexes",
+        "category": "CMSIS Developer Assistant"
+      },
+      {
         "command": "cmsis-developer-assistant.copyRecentProblems",
         "title": "Copy Recent Problems",
         "category": "CMSIS Developer Assistant"
       }
     ],
+    "views": {
+      "explorer": [
+        {
+          "id": "cmsisDeveloperAssistant.targetDocuments",
+          "name": "Target Documents",
+          "when": "cmsisDeveloperAssistant.hasSolution",
+          "icon": "$(book)",
+          "contextualTitle": "CMSIS Developer Assistant"
+        }
+      ]
+    },
     "menus": {
+      "view/title": [
+        {
+          "command": "cmsis-developer-assistant.targetDocs.add",
+          "when": "view == cmsisDeveloperAssistant.targetDocuments",
+          "group": "navigation@1"
+        },
+        {
+          "command": "cmsis-developer-assistant.targetDocs.refresh",
+          "when": "view == cmsisDeveloperAssistant.targetDocuments",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "cmsis-developer-assistant.targetDocs.download",
+          "when": "view == cmsisDeveloperAssistant.targetDocuments && viewItem =~ /\\bweb\\b/",
+          "group": "inline@1"
+        },
+        {
+          "command": "cmsis-developer-assistant.targetDocs.openSource",
+          "when": "view == cmsisDeveloperAssistant.targetDocuments && viewItem =~ /\\bimportable\\b/",
+          "group": "1_source@1"
+        },
+        {
+          "command": "cmsis-developer-assistant.targetDocs.import",
+          "when": "view == cmsisDeveloperAssistant.targetDocuments && viewItem =~ /\\bimportable\\b/",
+          "group": "1_source@2"
+        },
+        {
+          "command": "cmsis-developer-assistant.targetDocs.dismiss",
+          "when": "view == cmsisDeveloperAssistant.targetDocuments && viewItem =~ /\\bdismissable\\b/",
+          "group": "1_source@3"
+        },
+        {
+          "command": "cmsis-developer-assistant.targetDocs.remove",
+          "when": "view == cmsisDeveloperAssistant.targetDocuments && viewItem =~ /\\bremovable\\b/",
+          "group": "9_remove@1"
+        }
+      ],
       "commandPalette": [
+        {
+          "command": "cmsis-developer-assistant.targetDocs.download",
+          "when": "false"
+        },
+        {
+          "command": "cmsis-developer-assistant.targetDocs.import",
+          "when": "false"
+        },
+        {
+          "command": "cmsis-developer-assistant.targetDocs.openSource",
+          "when": "false"
+        },
+        {
+          "command": "cmsis-developer-assistant.targetDocs.remove",
+          "when": "false"
+        },
+        {
+          "command": "cmsis-developer-assistant.targetDocs.dismiss",
+          "when": "false"
+        },
         {
           "command": "cmsis-developer-assistant.resetPopupState",
           "when": "false"
@@ -168,7 +275,7 @@
         "cmsis-developer-assistant.redactSecrets": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Withhold variable and expression values whose name or content looks like a credential (API key, token, password, connection string) before they are sent to an AI agent. Numeric scalars are never withheld, so firmware flags and counters named `auth`, `token` or `key` stay readable. Raw target reads — `read_memory`, `read_core_registers`, `read_peripheral_register`, `get_fault_info`, and GDB commands passed through `evaluate_expression` as `-exec …` or `>…` — are never redacted."
+          "markdownDescription": "Withhold variable and expression values whose name or content looks like a credential (API key, token, password, connection string) before they are sent to an AI agent. Numeric scalars are never withheld, so firmware flags and counters named `auth`, `token` or `key` stay readable. Raw target reads — `read_memory`, `read_core_registers`, `read_peripheral_register`, `diagnose_fault`, and GDB commands passed through `evaluate_expression` as `-exec …` or `>…` — are never redacted."
         },
         "cmsis-developer-assistant.dapRequestTimeoutMs": {
           "type": "number",
@@ -186,7 +293,7 @@
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "markdownDescription": "After a failed CMSIS build, run `cbuild` once more with `--log` — without downloading packs, updating RTE files or cleaning — so that the `cmsis_action build` result can show the compiler, linker and ninja error lines with file and line. The CMSIS Solution extension keeps no build log of its own. The same re-run checks a build that exited 0 but did not rewrite its image, since CMSIS Solution reports exit 0 for failed builds too. The re-run is incremental, stops after 120 s or when another build starts, and writes `out/cmsis-developer-assistant/build-diagnostic.log` next to the solution. Off: the result still shows the errors csolution records in the solution's `cbuild-idx.yml`, and such a build is reported as not confirmed. Applies to the next build."
+          "markdownDescription": "After a failed CMSIS build, run `cbuild` once more with `--log` — without downloading packs, updating RTE files or cleaning — so that the `cmsis_action build` result can show the compiler, linker and ninja error lines with file and line. The CMSIS Solution extension keeps no build log of its own. The same re-run checks a build that exited 0 but did not rewrite its image, since CMSIS Solution reports exit 0 for failed builds too. The re-run is incremental, stops after 30 min, when another build starts or on `cmsis_action stop_build`, and writes `out/cmsis-developer-assistant/build-diagnostic.log` next to the solution; a re-run stopped at the limit or by `stop_build` reports only what it printed before the stop. Off: the result still shows the errors csolution records in the solution's `cbuild-idx.yml`, and such a build is reported as not confirmed. Not used with a CMSIS Solution that hands out the exit code and output it captured for a build (API version 3): the result is then the build's own. Applies to the next build."
         },
         "cmsis-developer-assistant.telemetry.jsonlPath": {
           "type": "string",
@@ -196,22 +303,19 @@
         "cmsis-developer-assistant.serial.enabled": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Offer the `serial_*` tools (UART ports and the Serial Monitor) to AI agents. Off removes the eleven serial tools from the MCP tool list, which every agent turn carries — worth it when your workflow never reads a UART. Read once at activation: changing it needs a window reload, and it applies to the next agent connection."
+          "markdownDescription": "Offer the `serial_*` tools (UART ports) to AI agents. Off removes the six serial tools from the MCP tool list, which every agent turn carries — worth it when your workflow never reads a UART. Read once at activation: changing it needs a window reload, and it applies to the next agent connection."
         },
         "cmsis-developer-assistant.serial.idleCloseSeconds": {
           "type": "number",
           "default": 300,
           "minimum": 0,
           "scope": "window",
-          "markdownDescription": "Release a serial port an AI agent opened with `serial_open` after this many seconds without a serial tool call (`serial_read`, `serial_write`, `serial_status`, `serial_clear_buffer`), so the Serial Monitor or a terminal can open it again. Bytes the board sends do not count as use. `0` turns the idle release off; a port is still released when the agent's MCP session ends. Read at each `serial_open`: no reload needed."
+          "markdownDescription": "Release a serial port an AI agent opened with `serial_open` after this many seconds without a serial tool call (`serial_read`, `serial_write`, `serial_list_ports`), so the Serial Monitor or a terminal can open it again. Bytes the board sends do not count as use. `0` turns the idle release off; a port is still released when the agent's MCP session ends. Read at each `serial_open`: no reload needed."
         },
         "cmsis-developer-assistant.packDocs.enabled": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "**Experimental** — the documentation system is new and its tools, arguments and output may change between releases. Offer the documentation tools to AI agents: `list_target_docs`, `search_target_docs`, `read_doc_pages`, `fetch_doc`, `get_peripheral_docs` — page-cited search over the reference manuals, datasheets, errata and board manuals the current csolution target's DFP/BSP ship or link, plus Arm documents, your own imported manuals and the workspace `docs/` folder. On by default; off drops the five tools from the MCP tool list every agent turn carries. PDFs are indexed with the bundled pdf.js (poppler optional, see `packDocs.extractor`). Read once at activation: changing it needs a window reload.",
-          "tags": [
-            "experimental"
-          ]
+          "markdownDescription": "Offer the documentation tools to AI agents: `list_target_docs`, `search_target_docs`, `read_doc_pages`, `fetch_doc`, `get_peripheral_docs` — page-cited search over the reference manuals, datasheets, errata and board manuals the current csolution target's DFP/BSP ship or link, plus Arm documents, your own imported manuals and the workspace `docs/` folder. On by default; off drops the five tools from the MCP tool list every agent turn carries. PDFs are indexed with the bundled pdf.js (poppler optional, see `packDocs.extractor`). Read once at activation: changing it needs a window reload."
         },
         "cmsis-developer-assistant.packDocs.extractor": {
           "type": "string",
@@ -221,34 +325,40 @@
             "pdftotext"
           ],
           "default": "auto",
-          "markdownDescription": "PDF text extractor. `pdfjs` is bundled and needs nothing installed (what `auto` uses); `pdftotext` uses poppler from the PATH or `packDocs.pdftotextPath`. Switching re-extracts documents on their next use.",
-          "tags": [
-            "experimental"
-          ]
+          "markdownDescription": "PDF text extractor. `pdfjs` is bundled and needs nothing installed (what `auto` uses); `pdftotext` uses poppler from the PATH or `packDocs.pdftotextPath`. Switching re-extracts documents on their next use."
         },
         "cmsis-developer-assistant.packDocs.pdftotextPath": {
           "type": "string",
           "default": "pdftotext",
-          "description": "Executable name or path of pdftotext, used when packDocs.extractor is pdftotext.",
-          "tags": [
-            "experimental"
-          ]
+          "description": "Executable name or path of pdftotext, used when packDocs.extractor is pdftotext."
         },
         "cmsis-developer-assistant.packDocs.maxPdfMb": {
           "type": "number",
           "default": 150,
-          "description": "PDFs larger than this (in MB) are listed but not indexed.",
-          "tags": [
-            "experimental"
-          ]
+          "description": "PDFs larger than this (in MB) are listed but not indexed."
+        },
+        "cmsis-developer-assistant.packDocs.inventoryRequests": {
+          "type": "boolean",
+          "default": false,
+          "description": "When fetch_doc cannot get a document, write the reason into that document's error in CMSIS Solution's ~/.cmsis/docs.yml, so the CMSIS view shows what the agent waits for. A change applies to each request made after it, a request made again included; a line already written stays until its request ends or is made again."
+        },
+        "cmsis-developer-assistant.packDocs.documentService": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "emulated"
+          ],
+          "enumDescriptions": [
+            "CMSIS Solution's document service when it offers one, else the one built into this extension (a prototype of what CMSIS Solution should provide), which shares CMSIS Solution's folder ~/.cmsis/.",
+            "Always the document service built into this extension."
+          ],
+          "default": "auto",
+          "description": "Who keeps the target's documents, their downloads, the documents you add (for you or the project, in .cmsis/docs.yml) and the agent's requests. The built-in service keeps them where CMSIS Solution does: the inventory ~/.cmsis/docs.yml and the copies under ~/.cmsis/docs/. The search index is always this extension's and lies under ~/.cmsis/docs/ too: beside each of those copies, and in folders of its own there for the PDFs of packs and workspaces. This extension's own storage is only the fallback."
         },
         "cmsis-developer-assistant.packDocs.includeUnlisted": {
           "type": "boolean",
           "default": true,
-          "description": "Also list PDFs found inside the device/board pack that no <book> element references.",
-          "tags": [
-            "experimental"
-          ]
+          "description": "Also list PDFs found inside the device/board pack that no <book> element references."
         },
         "cmsis-developer-assistant.packDocs.workspaceDocDirs": {
           "type": "array",
@@ -259,36 +369,24 @@
             ".agent-artifacts/docs",
             "docs"
           ],
-          "markdownDescription": "Folders (relative to each workspace folder) whose PDFs are listed and searched together with the target's pack documents — the drop folder for a datasheet or manual the packs do not ship.",
-          "tags": [
-            "experimental"
-          ]
+          "markdownDescription": "Folders (relative to each workspace folder) whose PDFs are listed and searched together with the target's pack documents — the drop folder for a datasheet or manual the packs do not ship."
         },
         "cmsis-developer-assistant.packDocs.userDocsDir": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Folder for documents the packs do not ship (NDA manuals, portal downloads), outside any workspace and shared by every project; sub-folders attribute them to packs (`<Vendor>/<Pack>`), devices (`devices/<glob>`), boards (`boards/<name>`) or cores (`cores/<core>`). Empty: `~/.cmsis-pack-docs/user`. Fill it with **Import Document for Current Target**.",
-          "tags": [
-            "experimental"
-          ]
+          "markdownDescription": "The retired user documents folder (empty: `~/.cmsis-pack-docs/user`). The documentation tools no longer read it, and nothing moves or changes it: when it still holds PDFs, the extension says so once. Add the documents you still need to a target with **Add Document** or **Import Document for Current Target**. Delete the folder only when it holds nothing else you keep and every document you still need opens from a place outside it: a document added for the project is not copied."
         },
         "cmsis-developer-assistant.buildInfo.enabled": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "**Experimental** — the build-artefact tools are new and may change between releases. Offer the build-artefact tools to AI agents: `list_build_artifacts`, `get_memory_usage`, `lookup_symbol`, `get_section_layout`, `get_build_diagnostics` — the ELF, linker map and build log of the current csolution target, read deterministically. On by default; off drops the five tools from the MCP tool list every agent turn carries. Read once at activation: changing it needs a window reload.",
-          "tags": [
-            "experimental"
-          ]
+          "markdownDescription": "Offer the build-artefact tools to AI agents: `list_build_artifacts`, `get_memory_usage`, `lookup_symbol`, `get_section_layout`, `get_build_diagnostics` — the ELF, linker map and build log of the current csolution target, read deterministically. On by default; off drops the five tools from the MCP tool list every agent turn carries. Read once at activation: changing it needs a window reload."
         },
         "cmsis-developer-assistant.buildInfo.maxSymbols": {
           "type": "number",
           "minimum": 1,
           "maximum": 200,
           "default": 20,
-          "description": "Symbols and objects listed by get_memory_usage and get_section_layout (the tool's top argument overrides it).",
-          "tags": [
-            "experimental"
-          ]
+          "description": "Symbols and objects listed by get_memory_usage and get_section_layout (the tool's top argument overrides it)."
         },
         "cmsis-developer-assistant.buildInfo.logGlobs": {
           "type": "array",
@@ -299,7 +397,12 @@
             "**/out/**/*.log",
             "**/build*.log"
           ],
-          "markdownDescription": "Workspace globs searched for build logs by `get_build_diagnostics` (newest first). After a failed build, `cmsis_action build` writes one into `out/cmsis-developer-assistant/build-diagnostic.log`.",
+          "markdownDescription": "Workspace globs searched for build logs by `get_build_diagnostics` (newest first). `cmsis_action build` writes cbuild's output into `out/cmsis-developer-assistant/build-<target>.log` beside the csolution when CMSIS Solution hands it out; otherwise, after a failed build, its diagnostic re-run writes `build-diagnostic.log` there."
+        },
+        "cmsis-developer-assistant.sourceBrowsing.enabled": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "**Experimental**, and therefore off by default: the tools, their arguments and their output may change between releases. Offer the source-browsing tools to AI agents: `source_find` says what a C or C++ symbol is, where it is declared and defined, and what can be asked about it; `source_get` returns its definition, references, callers, callees, supertypes, subtypes or implementations. Both answer from the clangd the editor runs, through the clangd extension of the Keil Studio Pack, for the context CMSIS Solution set up (`cmsis-csolution.generateClangSetup`); nothing is downloaded or configured by these tools, and a missing clangd is reported in the tool's answer. Read once at activation: changing it needs a window reload.",
           "tags": [
             "experimental"
           ]
@@ -307,18 +410,12 @@
         "cmsis-developer-assistant.knowledge.indexPath": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path of a knowledge index (`knowledge.db`) that replaces the core index the extension ships (`resources/knowledge/core.db`), for testing a rebuilt index. Empty uses the core index. Absolute, starting with `~`, or relative to the first workspace folder. Read on every call. The knowledge tools are always on.",
-          "tags": [
-            "experimental"
-          ]
+          "markdownDescription": "Path of a knowledge index (`knowledge.db`) that replaces the core index the extension ships (`resources/knowledge/core.db`), for testing a rebuilt index. Empty uses the core index. Absolute, starting with `~`, or relative to the first workspace folder. Read on every call. The knowledge tools are always on."
         },
         "cmsis-developer-assistant.knowledge.includeIncomplete": {
           "type": "boolean",
           "default": false,
-          "markdownDescription": "Also return knowledge units whose text is still a placeholder, such as an error message without a recorded cause. Off leaves them out of `knowledge_search`; a build result never names them.",
-          "tags": [
-            "experimental"
-          ]
+          "markdownDescription": "Also return knowledge units whose text is still a placeholder, such as an error message without a recorded cause. Off leaves them out of `knowledge_search`; a build result never names them."
         }
       }
     }
@@ -333,6 +430,7 @@
     "test": "vscode-test --coverage --coverage-output coverage --coverage-reporter lcov --coverage-reporter text",
     "test:transport": "npm run compile && node test/transport/session-lifecycle.js && node test/transport/two-window-routing.js",
     "test:surface": "npm run compile && node test/transport/surface-snapshot.js",
+    "test:mutation": "npm run compile && stryker run",
     "provenance:check": "tsx scripts/provenance-check.ts",
     "test:skill-trigger-agent": "tsx scripts/test-skill-trigger.ts",
     "eval:scenario": "tsx scripts/eval-scenario.ts",
@@ -359,6 +457,8 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@stryker-mutator/core": "10.1.1",
+    "@stryker-mutator/mocha-runner": "10.1.1",
     "@types/mocha": "^10.0.10",
     "@types/node": "^25.9.9",
     "@types/semver": "^7.7.1",
@@ -371,6 +471,7 @@
     "@vscode/vsce": "^4.0.0",
     "esbuild": "^0.28.0",
     "eslint": "^10.12.0",
+    "fast-check": "^4.11.0",
     "markdownlint-cli": "^0.50.0",
     "semver": "^7.8.5",
     "tsx": "^4.23.15",
@@ -391,6 +492,12 @@
     "markdownlint-cli": {
       "js-yaml": "^5.4.1",
       "minimatch": "^10.2.4"
+    },
+    "markdownlint": {
+      "re2js": "~2.8.7"
+    },
+    "micromark-extension-math": {
+      "katex": "^0.18.2"
     }
   }
 }

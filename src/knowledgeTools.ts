@@ -15,7 +15,7 @@
  */
 
 /**
- * The MCP tool surface of the experimental knowledge tools. Descriptions are
+ * The MCP tool surface of the knowledge tools. Descriptions are
  * short: `tools/list` rides along on every turn. The project context is
  * resolved by the window, so the tools take no device, compiler or path.
  */
@@ -55,7 +55,8 @@ export function registerKnowledgeTools(mcpServer: McpServer, dispatch: PackDocsD
     }, async (args) => reply(await dispatch('handleKnowledgeGet', args)));
 
     mcpServer.registerTool('knowledge_expand', {
-        description: 'One hop from a knowledge unit or entity: what it requires, refines, constrains, produces, consumes, references or applies to.',
+        description: 'One hop from a knowledge unit or entity: what it requires, refines, constrains, produces, consumes, references, runs or ' +
+            'applies_to; and the links read from the texts: details, builds_on, uses, about, see_also, example.',
         annotations: readOnly,
         inputSchema: {
             id: z.string(),

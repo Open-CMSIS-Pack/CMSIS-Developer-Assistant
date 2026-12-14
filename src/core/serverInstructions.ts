@@ -18,9 +18,10 @@
  * The `instructions` of the MCP initialize result, which most clients keep in
  * the system prompt for the whole session. They open with the tool rules of
  * the tool contract (toolContract.ts, #50): a client that shortens long
- * instructions keeps the beginning, and the rules are what must survive.
- * After them come what the tools are for, the skill to invoke first, how to
- * read a result, and one sentence per optional tool group.
+ * instructions keeps the beginning (Claude Code keeps 4 096 characters), and
+ * the rules are what must survive. After them come what the tools are for,
+ * the skill to invoke first, how to read a result, which solution is the
+ * current one, and one sentence per optional tool group.
  *
  * Nothing here counts towards `tools/list`, which rides along on every turn.
  * Pure: no I/O, no vscode.
@@ -30,6 +31,8 @@
 export interface InstructionOptions {
     packDocsEnabled?: boolean;
     buildInfoEnabled?: boolean;
+    /** The source tools are experimental: they are named only when they are on. */
+    sourceBrowsingEnabled?: boolean;
 }
 
 /** What the tools are for. The problem kinds named here are what make an agent reach for them. */
@@ -75,6 +78,17 @@ const WINDOWS_AND_INTERNALS =
     'The control server and the registry files of the extension are internal: never call or read them. With several VS Code '
     + 'windows, list_debug_windows shows which one holds the target and select_debug_window pins it.';
 
+/**
+ * What the user means by the current or open solution (#124): an agent with
+ * several repositories at hand took the shell's working directory. Claude
+ * Code keeps the first 4 096 characters of the instructions, and the tool
+ * rules in front may grow; so it comes before the windows sentence and ends
+ * by character 3 900 (`debugSkillGuidance.test.ts`).
+ */
+export const CURRENT_SOLUTION =
+    'The current or open solution, project or repository is the Active solution that get_session_status names, '
+    + 'not the shell\'s working directory; if it lists several windows or names none, ask the user.';
+
 const DOCUMENTATION_ON =
     'The documentation tools (list_target_docs, search_target_docs, read_doc_pages, fetch_doc, get_peripheral_docs) answer ' +
     'from the manuals the target\'s packs ship or link, page-cited; they accept timeoutMs up to 600 s because indexing a ' +
@@ -100,7 +114,7 @@ const BUILD_ARTEFACTS_OFF =
     'running nm or size or grepping the map file yourself.';
 
 /**
- * Experimental. What a skill's description did by itself — load the
+ * What a skill's description did by itself — load the
  * procedure when its task comes up — has to be said in words when the
  * procedures are knowledge units: look the procedure up before the work.
  * It stands first, ahead of the purpose and everything else.
@@ -109,8 +123,8 @@ const KNOWLEDGE_FIRST =
     'Knowledge first: before you start a CMSIS task — a new project, a target or a board layer, the debugger or an FVP setup, ' +
     'pack debug or trace content, a debug or flash session that fails — call knowledge_search with the task\'s name in two or ' +
     'three words (new project, board layer, HardFault), read the procedure it finds with knowledge_get and follow it; do not ' +
-    'work such a task from memory. The units route-project, ' +
-    'route-bring-up, route-pack and route-debug, where the index has them, say which procedure fits and in which order.';
+    'work such a task from memory. The units route-project, route-bring-up, route-pack, route-debug-description and ' +
+    'route-debug, where the index has them, say which procedure fits and in which order.';
 
 /**
  * The line the first `get_session_status` adds to the tool rules reminder
@@ -118,13 +132,24 @@ const KNOWLEDGE_FIRST =
  */
 export const KNOWLEDGE_REMINDER = 'Procedures for CMSIS tasks come from knowledge_search and knowledge_get: look one up before you start.';
 
-/** Experimental; the tool rules name a procedure from knowledge_get next to a CMSIS skill. */
+/** The tool rules name a procedure from knowledge_get next to a CMSIS skill. */
 const KNOWLEDGE_ON =
     'The knowledge tools (knowledge_search, knowledge_get, knowledge_expand) hold how-to knowledge: procedures, rules, the ' +
     'causes and fixes of csolution, packchk and svdconv messages, and the documentation the installed packs carry as knowledge ' +
     '(a hit says which pack it came from). For an error message of those tools call knowledge_search ' +
     'with the exact text before guessing or searching the web; results are summaries, so read the unit with knowledge_get ' +
     'before acting. Units marked draft are not reviewed: say so when you rely on one.';
+
+/**
+ * Experimental, and said only while the group is on: off, the tools are not
+ * in the list and an instruction that names them would mislead.
+ */
+const SOURCE_BROWSING_ON =
+    'The source tools (source_find, source_get; experimental) answer where a C or C++ symbol is declared, defined, used and ' +
+    'called, from clangd\'s index of the active context, the same index the editor uses. Use them instead of searching the ' +
+    'workspace and the pack folders for a name: source_find says what a symbol is and gives its id, source_get returns its ' +
+    'definition, references, callers or callees. A macro or a local variable is found from a place that uses it ' +
+    '(fileFullPath and line); a symbol of an assembler file is lookup_symbol\'s.';
 
 /**
  * The line the first `get_session_status` of a session adds after the status,
@@ -135,15 +160,20 @@ export const TOOL_RULES_REMINDER =
     'Tool rules: board, build, serial and documentation work goes through these tools, not the shell (see the server instructions).';
 
 /**
- * The instructions without the tool rules. The tails follow the two options
+ * The instructions without the tool rules. The tails follow the options
  * alone, not whether the session has a documentation dispatch; a group that
- * is off is named with the setting that enables it.
+ * is off is named with the setting that enables it, except the experimental
+ * source tools, which are named only while they are on.
  */
 export function composeInstructions(options: Readonly<InstructionOptions>): string {
-    const parts = [KNOWLEDGE_FIRST, PURPOSE, SKILL_FIRST, CORE_SKILLS_ONLY, WITHOUT_SKILLS, TIMEOUT_OVERRIDE, READING_RESULTS, WINDOWS_AND_INTERNALS];
+    const parts = [KNOWLEDGE_FIRST, PURPOSE, SKILL_FIRST, CORE_SKILLS_ONLY, WITHOUT_SKILLS, TIMEOUT_OVERRIDE, READING_RESULTS, CURRENT_SOLUTION,
+        WINDOWS_AND_INTERNALS];
     parts.push(options.packDocsEnabled === true ? DOCUMENTATION_ON : DOCUMENTATION_OFF);
     parts.push(options.buildInfoEnabled === true ? BUILD_ARTEFACTS_ON : BUILD_ARTEFACTS_OFF);
     parts.push(KNOWLEDGE_ON);
+    if (options.sourceBrowsingEnabled === true) {
+        parts.push(SOURCE_BROWSING_ON);
+    }
     return parts.join(' ');
 }
 

@@ -58,7 +58,7 @@ export function registerBuildInfoTools(mcpServer: McpServer, dispatch: PackDocsD
     }, async (args) => reply(await dispatch('handleGetMemoryUsage', args)));
 
     mcpServer.registerTool('lookup_symbol', {
-        description: 'Find a symbol by name (exact, then case-insensitive, then substring) — address, size, type, section, defining object — ' +
+        description: 'Find a symbol in the linked image by name (exact, then case-insensitive, then substring) — address, size, type, section, defining object — ' +
             'or the symbol, section and region that contain an address (a fault PC or LR).',
         annotations: readOnly,
         inputSchema: {
@@ -80,7 +80,7 @@ export function registerBuildInfoTools(mcpServer: McpServer, dispatch: PackDocsD
 
     mcpServer.registerTool('get_build_diagnostics', {
         description: 'Errors and warnings of the newest build log (GCC/Clang/armclang/armlink/CMake/ninja/cbuild) with file:line, and the final build status. ' +
-            'Logs come from the diagnostic re-run of cmsis_action build; pass file for one saved elsewhere.',
+            'Logs come from cmsis_action build (cbuild\'s output, or its diagnostic re-run); pass file for one saved elsewhere.',
         annotations: readOnly,
         inputSchema: {
             file: z.string().optional().describe('Log file to read instead of the newest found'),

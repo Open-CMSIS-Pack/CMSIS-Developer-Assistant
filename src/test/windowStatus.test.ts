@@ -176,7 +176,7 @@ suite('Window status', () => {
             assert.strictEqual(toolNameOf('handleReadMemory'), 'read_memory');
             assert.strictEqual(toolNameOf('handleListPorts'), 'serial_list_ports');
             assert.strictEqual(toolNameOf('handleCmsisCommand'), 'cmsis_action');
-            assert.strictEqual(toolNameOf('handleOpenInUi'), 'serial_open_monitor');
+            assert.strictEqual(toolNameOf('handleGetVariables'), 'get_variables_values');
         });
     });
 

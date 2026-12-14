@@ -70,6 +70,8 @@ interface SessionExecState {
     stoppedReason: string | null;
     /** Thread from the DAP `stopped` event, when the adapter reported one. */
     stoppedThreadId: number | null;
+    /** Last thread a `stopped` or `continued` event named; kept while the target runs, dropped when that thread exits. */
+    lastThreadId: number | null;
     /** Wall-clock time of the last transition. */
     lastEventAt: number;
 }
@@ -173,7 +175,7 @@ export function quietStartFailure(message: { message?: unknown; body?: { error?:
 function getOrInit(session: vscode.DebugSession): SessionExecState {
     let state = sessionStates.get(session);
     if (!state) {
-        state = { lastEvent: null, stoppedReason: null, stoppedThreadId: null, lastEventAt: 0 };
+        state = { lastEvent: null, stoppedReason: null, stoppedThreadId: null, lastThreadId: null, lastEventAt: 0 };
         sessionStates.set(session, state);
     }
     return state;
@@ -282,6 +284,16 @@ export function isSessionStopped(session: vscode.DebugSession): boolean {
 export function getStoppedReason(session: vscode.DebugSession): string | null {
     const state = sessionStates.get(session);
     return state?.lastEvent === 'stopped' ? state.stoppedReason : null;
+}
+
+/**
+ * The last thread a `stopped` or `continued` event of `session` named, or
+ * null when none did or a `thread` event reported that thread exited. A
+ * run-control request to this session takes it when VS Code's focus belongs
+ * to another session.
+ */
+export function lastThreadIdOf(session: vscode.DebugSession): number | null {
+    return sessionStates.get(session)?.lastThreadId ?? null;
 }
 
 // ── Awaitable stop events ─────────────────────────────────────────
@@ -1128,6 +1140,7 @@ export function createSessionTracker(session: vscode.DebugSession, journal: Prob
                 state.lastEvent = 'stopped';
                 state.stoppedReason = message.body?.reason ?? null;
                 state.stoppedThreadId = message.body?.threadId ?? null;
+                state.lastThreadId = state.stoppedThreadId ?? state.lastThreadId;
                 state.lastEventAt = Date.now();
                 // The target ran and stopped again: GDB has talked to it since a DHCSR read that got no answer.
                 silentCores.delete(session);
@@ -1137,8 +1150,14 @@ export function createSessionTracker(session: vscode.DebugSession, journal: Prob
                 state.lastEvent = 'continued';
                 state.stoppedReason = null;
                 state.stoppedThreadId = null;
+                state.lastThreadId = typeof message.body?.threadId === 'number' ? message.body.threadId : state.lastThreadId;
                 state.lastEventAt = Date.now();
                 logger.debug(`[session-tracker] continued on ${session.name}`);
+            } else if (message.event === 'thread') {
+                // A thread that has exited is no thread to send a request to: forget it when it is the one remembered.
+                if (message.body?.reason === 'exited' && message.body?.threadId === state.lastThreadId) {
+                    state.lastThreadId = null;
+                }
             } else if (message.event === 'terminated' || message.event === 'exited') {
                 sessionEnded(session);
             }

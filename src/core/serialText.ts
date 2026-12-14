@@ -16,7 +16,7 @@
 
 /**
  * What is said about a held port and its release rule (#49): to agents, the
- * sentence `serial_open` answers with, the clause of `serial_status`, the
+ * sentence `serial_open` answers with, the clause of `serial_list_ports`, the
  * line of `get_session_status` and the note of the tools that program the
  * target; to people, the status-bar item and its tooltip. Every text names
  * the rule, so an agent knows when the port goes away without being told the
@@ -78,7 +78,7 @@ export function ruleWords(hold: SerialHold): string {
     }
 }
 
-/** The clause `serial_status` adds to an open port: `held by this session, released after 300 s without a serial call`. */
+/** The clause `serial_list_ports` adds to an open port: `held by this session, released after 300 s without a serial call`. */
 export function holdClause(hold: SerialHold, sessionId: string | undefined): string {
     return `held by ${holderWords(hold.owner, sessionId)}, ${ruleWords(hold)}`;
 }

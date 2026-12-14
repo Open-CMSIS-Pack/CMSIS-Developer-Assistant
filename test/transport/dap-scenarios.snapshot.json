@@ -31,7 +31,7 @@
           "args": {},
           "text": "=== Debug Session Info ===\n  Session name: CMSIS Debugger: pyOCD\n  Debug type: gdbtarget\n  Program: <tmp>/project/out/Blinky/NUCLEO-F401RE/Debug/Blinky.elf\n  GDB: arm-none-eabi-gdb\n  Server: pyocd\n  Port: 3333\n  cbuild-run: <tmp>/project/out/Blinky+NUCLEO-F401RE.cbuild-run.yml\n  CMSIS target: NUCLEO-F401RE",
           "traffic": [
-            "command: cmsis-csolution.getActiveTargetSet"
+            "api: getActiveTarget"
           ]
         }
       ]
@@ -47,7 +47,7 @@
         {
           "tool": "get_call_stack",
           "args": {},
-          "text": "Call stack (2 frames):\n  # 0  led_toggle  @ led.c:18 [frameId=1000]\n  # 1  main  @ main.c:31 [frameId=1001]\n\nTip: use get_frame_variables with a frameId to inspect variables of a specific frame.",
+          "text": "Call stack (2 frames):\n  # 0  led_toggle  @ led.c:18 [frameId=1000]\n  # 1  main  @ main.c:31 [frameId=1001]\n\nTip: get_variables_values { frameId } reads the variables of one of these frames.",
           "traffic": [
             "dap: threads {}",
             "dap: stackTrace {\"threadId\":1,\"startFrame\":0,\"levels\":50}"
@@ -58,7 +58,7 @@
           "args": {
             "levels": 1
           },
-          "text": "Call stack (1 frame):\n  # 0  led_toggle  @ led.c:18 [frameId=1000]\n\nTip: use get_frame_variables with a frameId to inspect variables of a specific frame.",
+          "text": "Call stack (1 frame):\n  # 0  led_toggle  @ led.c:18 [frameId=1000]\n\nTip: get_variables_values { frameId } reads the variables of one of these frames.",
           "traffic": [
             "dap: threads {}",
             "dap: stackTrace {\"threadId\":1,\"startFrame\":0,\"levels\":1}"
@@ -69,7 +69,7 @@
           "args": {
             "threadId": 2
           },
-          "text": "Call stack (1 frame):\n  # 0  osRtxIdleThread  @ <tmp>/packs/ARM/CMSIS-RTX/5.9.0/Source/rtx_lib.c:546 [frameId=1100]\n\nTip: use get_frame_variables with a frameId to inspect variables of a specific frame.",
+          "text": "Call stack (1 frame):\n  # 0  osRtxIdleThread  @ <tmp>/packs/ARM/CMSIS-RTX/5.9.0/Source/rtx_lib.c:546 [frameId=1100]\n\nTip: get_variables_values { frameId } reads the variables of one of these frames.",
           "traffic": [
             "dap: threads {}",
             "dap: stackTrace {\"threadId\":2,\"startFrame\":0,\"levels\":50}"
@@ -80,7 +80,7 @@
           "args": {
             "threadId": 3
           },
-          "text": "Call stack (25 frames):\n  # 0  parse_node  @ sensor.c:41 [frameId=1200]\n  # 1  parse_node  @ sensor.c:44 [frameId=1201]\n  # 2  parse_node  @ sensor.c:41 [frameId=1202]\n  # 3  parse_node  @ sensor.c:44 [frameId=1203]\n  # 4  parse_node  @ sensor.c:41 [frameId=1204]\n  # 5  parse_node  @ sensor.c:44 [frameId=1205]\n  # 6  parse_node  @ sensor.c:41 [frameId=1206]\n  # 7  parse_node  @ sensor.c:44 [frameId=1207]\n  # 8  parse_node  @ sensor.c:41 [frameId=1208]\n  # 9  parse_node  @ sensor.c:44 [frameId=1209]\n  #10  parse_node  @ sensor.c:41 [frameId=1210]\n  #11  parse_node  @ sensor.c:44 [frameId=1211]\n  #12  parse_node  @ sensor.c:41 [frameId=1212]\n  #13  parse_node  @ sensor.c:44 [frameId=1213]\n  #14  parse_node  @ sensor.c:41 [frameId=1214]\n  #15  parse_node  @ sensor.c:44 [frameId=1215]\n  #16  parse_node  @ sensor.c:41 [frameId=1216]\n  #17  parse_node  @ sensor.c:44 [frameId=1217]\n  #18  parse_node  @ sensor.c:41 [frameId=1218]\n  #19  parse_node  @ sensor.c:44 [frameId=1219]\n  … 5 more frames — pass levels to see all\n\nTip: use get_frame_variables with a frameId to inspect variables of a specific frame.",
+          "text": "Call stack (25 frames):\n  # 0  parse_node  @ sensor.c:41 [frameId=1200]\n  # 1  parse_node  @ sensor.c:44 [frameId=1201]\n  # 2  parse_node  @ sensor.c:41 [frameId=1202]\n  # 3  parse_node  @ sensor.c:44 [frameId=1203]\n  # 4  parse_node  @ sensor.c:41 [frameId=1204]\n  # 5  parse_node  @ sensor.c:44 [frameId=1205]\n  # 6  parse_node  @ sensor.c:41 [frameId=1206]\n  # 7  parse_node  @ sensor.c:44 [frameId=1207]\n  # 8  parse_node  @ sensor.c:41 [frameId=1208]\n  # 9  parse_node  @ sensor.c:44 [frameId=1209]\n  #10  parse_node  @ sensor.c:41 [frameId=1210]\n  #11  parse_node  @ sensor.c:44 [frameId=1211]\n  #12  parse_node  @ sensor.c:41 [frameId=1212]\n  #13  parse_node  @ sensor.c:44 [frameId=1213]\n  #14  parse_node  @ sensor.c:41 [frameId=1214]\n  #15  parse_node  @ sensor.c:44 [frameId=1215]\n  #16  parse_node  @ sensor.c:41 [frameId=1216]\n  #17  parse_node  @ sensor.c:44 [frameId=1217]\n  #18  parse_node  @ sensor.c:41 [frameId=1218]\n  #19  parse_node  @ sensor.c:44 [frameId=1219]\n  … 5 more frames — pass levels to see all\n\nTip: get_variables_values { frameId } reads the variables of one of these frames.",
           "traffic": [
             "dap: threads {}",
             "dap: stackTrace {\"threadId\":3,\"startFrame\":0,\"levels\":50}"
@@ -195,7 +195,7 @@
           ]
         },
         {
-          "tool": "get_frame_variables",
+          "tool": "get_variables_values",
           "args": {
             "frameId": 1001
           },
@@ -207,7 +207,7 @@
           ]
         },
         {
-          "tool": "get_frame_variables",
+          "tool": "get_variables_values",
           "args": {
             "frameId": 1001,
             "variableNames": [
@@ -224,7 +224,7 @@
           ]
         },
         {
-          "tool": "get_frame_variables",
+          "tool": "get_variables_values",
           "args": {
             "frameId": 1001,
             "scope": "local",
@@ -240,7 +240,7 @@
           ]
         },
         {
-          "tool": "get_frame_variables",
+          "tool": "get_variables_values",
           "args": {
             "frameId": 1077
           },
@@ -633,9 +633,9 @@
           ]
         },
         {
-          "tool": "lookup_register",
+          "tool": "lookup_peripheral",
           "args": {
-            "peripheral": "USART2",
+            "name": "USART2",
             "register": "CR1"
           },
           "text": "=== USART2.CR1 @ 0x4000440c (offset 0x00c, 32 bits, read-write) ===\n  Control register 1\n  reset value: 0x00000000\n  3 fields:\n  [2]      RE                Receiver enable\n  [3]      TE                Transmitter enable\n  [13]     UE                USART enable\n\nNext: read_peripheral_register { peripheral: 'USART2', register: 'CR1' } to read and decode the live value.",
@@ -646,7 +646,7 @@
           "args": {
             "address": "0x40004404"
           },
-          "text": "0x40004404 = USART2.DR — offset 0x004 in USART2 @ 0x40004400: Data register\nNext: lookup_register { peripheral: 'USART2', register: 'DR' } for the bit fields.",
+          "text": "0x40004404 = USART2.DR — offset 0x004 in USART2 @ 0x40004400: Data register\nNext: lookup_peripheral { name: 'USART2', register: 'DR' } for the bit fields.",
           "traffic": []
         }
       ]
@@ -772,31 +772,16 @@
         {
           "tool": "get_call_stack",
           "args": {},
-          "text": "Call stack (4 frames):\n  # 0  HardFault_Handler  @ <no source>:? [frameId=1000]\n  # 1  <signal handler called>  @ <no source>:? [frameId=1001]\n  # 2  led_toggle  @ led.c:18 [frameId=1002]\n  # 3  main  @ main.c:31 [frameId=1003]\n\nTip: use get_frame_variables with a frameId to inspect variables of a specific frame.",
+          "text": "Call stack (4 frames):\n  # 0  HardFault_Handler  @ <no source>:? [frameId=1000]\n  # 1  <signal handler called>  @ <no source>:? [frameId=1001]\n  # 2  led_toggle  @ led.c:18 [frameId=1002]\n  # 3  main  @ main.c:31 [frameId=1003]\n\nTip: get_variables_values { frameId } reads the variables of one of these frames.",
           "traffic": [
             "dap: threads {}",
             "dap: stackTrace {\"threadId\":1,\"startFrame\":0,\"levels\":50}"
           ]
         },
         {
-          "tool": "get_fault_info",
-          "args": {},
-          "text": "=== Cortex-M Fault Analysis ===\n\nHFSR  = 0x40000000\n  FORCED: Escalated fault (check CFSR for root cause)\n\nMMFSR = 0x00\n\nBFSR  = 0x82\n  BFARVALID: Faulting address = 0x60000000\n  PRECISERR: Precise data bus error\n\nUFSR  = 0x0000\n\nDFSR  = 0x00000008\n  VCATCH: Vector catch\n",
-          "traffic": [
-            "dap: threads {}",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED28\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED2C\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED30\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED34\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED38\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED3C\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000EDF0\",\"count\":4} -> 4 bytes"
-          ]
-        },
-        {
           "tool": "diagnose_fault",
           "args": {},
-          "text": "=== Fault diagnosis ===\nClass: BusFault escalated to HardFault (FORCED) — FORCED, BFARVALID, PRECISERR\nStop: SIGSEGV, halted in exception 3 (HardFault)\nFault address (BFAR): 0x60000000 (External RAM)\nException frame: MSP @ 0x20017fa8 (EXC_RETURN 0xfffffff9)\n  R0=0x5fffffec R1=0x00000020 R2=0x00000000 R3=0x20000010 R12=0x00000000\n  PC=0x0800027a ← faulting instruction  LR=0x08000303 (caller)  xPSR=0x21000000\n  PC is in Code\nRegisters now: PC=0x080001a4 SP=0x20017fa8 MSP=0x20017fa8 PSP=0x00000000\nCall stack (3):\n  #0 HardFault_Handler @ <no source>:? [frameId=1000]\n  #1 <signal handler called> @ <no source>:? [frameId=1001]\n  #2 led_toggle @ led.c:18 [frameId=1002]\nHypotheses:\n  1. [medium] Access to 0x60000000 (External RAM): a wild or stale pointer, or an index past the end of a buffer.\n     next: get_frame_variables on the faulting frame; read_memory around the address to see what is there\nNext: get_frame_variables on the faulting frame; read_memory around the address to see what is there",
+          "text": "=== Fault diagnosis ===\nClass: BusFault escalated to HardFault (FORCED) — FORCED, BFARVALID, PRECISERR\nStop: SIGSEGV, halted in exception 3 (HardFault)\nFault address (BFAR): 0x60000000 (External RAM)\nException frame: MSP @ 0x20017fa8 (EXC_RETURN 0xfffffff9)\n  R0=0x5fffffec R1=0x00000020 R2=0x00000000 R3=0x20000010 R12=0x00000000\n  PC=0x0800027a ← faulting instruction  LR=0x08000303 (caller)  xPSR=0x21000000\n  PC is in Code\nRegisters now: PC=0x080001a4 SP=0x20017fa8 MSP=0x20017fa8 PSP=0x00000000\nFault registers: HFSR=0x40000000 MMFSR=0x00 BFSR=0x82 UFSR=0x0000 DFSR=0x00000008\n  FORCED: Escalated fault (check CFSR for root cause)\n  BFARVALID: Faulting address = 0x60000000\n  PRECISERR: Precise data bus error\n  VCATCH: Vector catch\nCall stack (3):\n  #0 HardFault_Handler @ <no source>:? [frameId=1000]\n  #1 <signal handler called> @ <no source>:? [frameId=1001]\n  #2 led_toggle @ led.c:18 [frameId=1002]\nHypotheses:\n  1. [medium] Access to 0x60000000 (External RAM): a wild or stale pointer, or an index past the end of a buffer.\n     next: get_variables_values { frameId } on the faulting frame; read_memory around the address to see what is there\nNext: get_variables_values { frameId } on the faulting frame; read_memory around the address to see what is there",
           "traffic": [
             "dap: threads {}",
             "dap: readMemory {\"memoryReference\":\"0xE000ED28\",\"count\":4} -> 4 bytes",
@@ -867,7 +852,7 @@
           "args": {
             "levels": 4
           },
-          "text": "=== Fault diagnosis ===\nClass: BusFault escalated to HardFault (FORCED) — FORCED, BFARVALID, PRECISERR\nStop: SIGSEGV, halted in exception 3 (HardFault)\nFault address (BFAR): 0x60000000 (External RAM)\nException frame: MSP @ 0x20017fa8 (EXC_RETURN 0xfffffff9)\n  R0=0x5fffffec R1=0x00000020 R2=0x00000000 R3=0x20000010 R12=0x00000000\n  PC=0x0800027a ← faulting instruction  LR=0x08000303 (caller)  xPSR=0x21000000\n  PC is in Code\nRegisters now: PC=0x080001a4 SP=0x20017fa8 MSP=0x20017fa8 PSP=0x00000000\nCall stack (4):\n  #0 HardFault_Handler @ <no source>:? [frameId=1000]\n  #1 <signal handler called> @ <no source>:? [frameId=1001]\n  #2 led_toggle @ led.c:18 [frameId=1002]\n  #3 main @ main.c:31 [frameId=1003]\nHypotheses:\n  1. [medium] Access to 0x60000000 (External RAM): a wild or stale pointer, or an index past the end of a buffer.\n     next: get_frame_variables on the faulting frame; read_memory around the address to see what is there\nNext: get_frame_variables on the faulting frame; read_memory around the address to see what is there",
+          "text": "=== Fault diagnosis ===\nClass: BusFault escalated to HardFault (FORCED) — FORCED, BFARVALID, PRECISERR\nStop: SIGSEGV, halted in exception 3 (HardFault)\nFault address (BFAR): 0x60000000 (External RAM)\nException frame: MSP @ 0x20017fa8 (EXC_RETURN 0xfffffff9)\n  R0=0x5fffffec R1=0x00000020 R2=0x00000000 R3=0x20000010 R12=0x00000000\n  PC=0x0800027a ← faulting instruction  LR=0x08000303 (caller)  xPSR=0x21000000\n  PC is in Code\nRegisters now: PC=0x080001a4 SP=0x20017fa8 MSP=0x20017fa8 PSP=0x00000000\nFault registers: HFSR=0x40000000 MMFSR=0x00 BFSR=0x82 UFSR=0x0000 DFSR=0x00000008\n  FORCED: Escalated fault (check CFSR for root cause)\n  BFARVALID: Faulting address = 0x60000000\n  PRECISERR: Precise data bus error\n  VCATCH: Vector catch\nCall stack (4):\n  #0 HardFault_Handler @ <no source>:? [frameId=1000]\n  #1 <signal handler called> @ <no source>:? [frameId=1001]\n  #2 led_toggle @ led.c:18 [frameId=1002]\n  #3 main @ main.c:31 [frameId=1003]\nHypotheses:\n  1. [medium] Access to 0x60000000 (External RAM): a wild or stale pointer, or an index past the end of a buffer.\n     next: get_variables_values { frameId } on the faulting frame; read_memory around the address to see what is there\nNext: get_variables_values { frameId } on the faulting frame; read_memory around the address to see what is there",
           "traffic": [
             "dap: threads {}",
             "dap: readMemory {\"memoryReference\":\"0xE000ED28\",\"count\":4} -> 4 bytes",
@@ -904,7 +889,7 @@
         {
           "tool": "diagnose_fault",
           "args": {},
-          "text": "=== Fault diagnosis ===\nClass: BusFault escalated to HardFault (FORCED) — FORCED, BFARVALID, PRECISERR\nStop: SIGSEGV, halted in exception 3 (HardFault)\nFault address (BFAR): 0x60000000 (External RAM)\nException frame: PSP_S @ 0x20016f00, R0 at +0x28 after the integrity signature and R4–R11 (EXC_RETURN 0xfffffff8)\n  R0=0x60000000 R1=0x00000020 R2=0x00000000 R3=0x20000010 R12=0x00000000\n  PC=0x0800027a ← faulting instruction  LR=0x08000303 (caller)  xPSR=0x21000000\n  PC is in Code\nRegisters now: PC=0x080001a4 SP=0x20017fa8 MSP=0x20017fa8 PSP=0x00000000\nCall stack (3):\n  #0 HardFault_Handler @ <no source>:? [frameId=1000]\n  #1 <signal handler called> @ <no source>:? [frameId=1001]\n  #2 led_toggle @ led.c:18 [frameId=1002]\nHypotheses:\n  1. [medium] Access to 0x60000000 (External RAM): a wild or stale pointer, or an index past the end of a buffer.\n     next: get_frame_variables on the faulting frame; read_memory around the address to see what is there\nNext: get_frame_variables on the faulting frame; read_memory around the address to see what is there",
+          "text": "=== Fault diagnosis ===\nClass: BusFault escalated to HardFault (FORCED) — FORCED, BFARVALID, PRECISERR\nStop: SIGSEGV, halted in exception 3 (HardFault)\nFault address (BFAR): 0x60000000 (External RAM)\nException frame: PSP_S @ 0x20016f00, R0 at +0x28 after the integrity signature and R4–R11 (EXC_RETURN 0xfffffff8)\n  R0=0x60000000 R1=0x00000020 R2=0x00000000 R3=0x20000010 R12=0x00000000\n  PC=0x0800027a ← faulting instruction  LR=0x08000303 (caller)  xPSR=0x21000000\n  PC is in Code\nRegisters now: PC=0x080001a4 SP=0x20017fa8 MSP=0x20017fa8 PSP=0x00000000\nFault registers: HFSR=0x40000000 MMFSR=0x00 BFSR=0x82 UFSR=0x0000 DFSR=0x00000008\n  FORCED: Escalated fault (check CFSR for root cause)\n  BFARVALID: Faulting address = 0x60000000\n  PRECISERR: Precise data bus error\n  VCATCH: Vector catch\nCall stack (3):\n  #0 HardFault_Handler @ <no source>:? [frameId=1000]\n  #1 <signal handler called> @ <no source>:? [frameId=1001]\n  #2 led_toggle @ led.c:18 [frameId=1002]\nHypotheses:\n  1. [medium] Access to 0x60000000 (External RAM): a wild or stale pointer, or an index past the end of a buffer.\n     next: get_variables_values { frameId } on the faulting frame; read_memory around the address to see what is there\nNext: get_variables_values { frameId } on the faulting frame; read_memory around the address to see what is there",
           "traffic": [
             "dap: threads {}",
             "dap: readMemory {\"memoryReference\":\"0xE000ED28\",\"count\":4} -> 4 bytes",
@@ -936,31 +921,16 @@
     },
     {
       "name": "fault-lockup",
-      "description": "The same fault, with the core in lockup (DHCSR.S_LOCKUP): get_fault_info and diagnose_fault say so (#3).",
+      "description": "The same fault, with the core in lockup (DHCSR.S_LOCKUP): diagnose_fault says so (#3).",
       "setup": [
         "event: output [console] \"In the Debug Console view you can interact directly with GDB.\"",
         "event: stopped {\"reason\":\"SIGSEGV\",\"threadId\":1,\"allThreadsStopped\":true}"
       ],
       "calls": [
         {
-          "tool": "get_fault_info",
-          "args": {},
-          "text": "=== Cortex-M Fault Analysis ===\n\nHFSR  = 0x40000000\n  FORCED: Escalated fault (check CFSR for root cause)\n\nMMFSR = 0x00\n\nBFSR  = 0x82\n  BFARVALID: Faulting address = 0x60000000\n  PRECISERR: Precise data bus error\n\nUFSR  = 0x0000\n\nDFSR  = 0x00000008\n  VCATCH: Vector catch\n\nThe core is in lockup (DHCSR.S_LOCKUP=1): it met a fault it could not handle — a fault inside the HardFault or NMI handler, or while entering one — and stopped executing. The fault status shows what went wrong; a reset leaves lockup.\n",
-          "traffic": [
-            "dap: threads {}",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED28\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED2C\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED30\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED34\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED38\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED3C\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000EDF0\",\"count\":4} -> 4 bytes"
-          ]
-        },
-        {
           "tool": "diagnose_fault",
           "args": {},
-          "text": "=== Fault diagnosis ===\nClass: BusFault escalated to HardFault (FORCED) — FORCED, BFARVALID, PRECISERR\nStop: SIGSEGV, halted in exception 3 (HardFault)\nLockup: The core is in lockup (DHCSR.S_LOCKUP=1): it met a fault it could not handle — a fault inside the HardFault or NMI handler, or while entering one — and stopped executing. The fault status shows what went wrong; a reset leaves lockup.\nFault address (BFAR): 0x60000000 (External RAM)\nException frame: MSP @ 0x20017fa8 (EXC_RETURN 0xfffffff9)\n  R0=0x5fffffec R1=0x00000020 R2=0x00000000 R3=0x20000010 R12=0x00000000\n  PC=0x0800027a ← faulting instruction  LR=0x08000303 (caller)  xPSR=0x21000000\n  PC is in Code\nRegisters now: PC=0x080001a4 SP=0x20017fa8 MSP=0x20017fa8 PSP=0x00000000\nCall stack (3):\n  #0 HardFault_Handler @ <no source>:? [frameId=1000]\n  #1 <signal handler called> @ <no source>:? [frameId=1001]\n  #2 led_toggle @ led.c:18 [frameId=1002]\nHypotheses:\n  1. [medium] Access to 0x60000000 (External RAM): a wild or stale pointer, or an index past the end of a buffer.\n     next: get_frame_variables on the faulting frame; read_memory around the address to see what is there\nNext: get_frame_variables on the faulting frame; read_memory around the address to see what is there",
+          "text": "=== Fault diagnosis ===\nClass: BusFault escalated to HardFault (FORCED) — FORCED, BFARVALID, PRECISERR\nStop: SIGSEGV, halted in exception 3 (HardFault)\nLockup: The core is in lockup (DHCSR.S_LOCKUP=1): it met a fault it could not handle — a fault inside the HardFault or NMI handler, or while entering one — and stopped executing. The fault status shows what went wrong; a reset leaves lockup.\nFault address (BFAR): 0x60000000 (External RAM)\nException frame: MSP @ 0x20017fa8 (EXC_RETURN 0xfffffff9)\n  R0=0x5fffffec R1=0x00000020 R2=0x00000000 R3=0x20000010 R12=0x00000000\n  PC=0x0800027a ← faulting instruction  LR=0x08000303 (caller)  xPSR=0x21000000\n  PC is in Code\nRegisters now: PC=0x080001a4 SP=0x20017fa8 MSP=0x20017fa8 PSP=0x00000000\nFault registers: HFSR=0x40000000 MMFSR=0x00 BFSR=0x82 UFSR=0x0000 DFSR=0x00000008\n  FORCED: Escalated fault (check CFSR for root cause)\n  BFARVALID: Faulting address = 0x60000000\n  PRECISERR: Precise data bus error\n  VCATCH: Vector catch\nCall stack (3):\n  #0 HardFault_Handler @ <no source>:? [frameId=1000]\n  #1 <signal handler called> @ <no source>:? [frameId=1001]\n  #2 led_toggle @ led.c:18 [frameId=1002]\nHypotheses:\n  1. [medium] Access to 0x60000000 (External RAM): a wild or stale pointer, or an index past the end of a buffer.\n     next: get_variables_values { frameId } on the faulting frame; read_memory around the address to see what is there\nNext: get_variables_values { frameId } on the faulting frame; read_memory around the address to see what is there",
           "traffic": [
             "dap: threads {}",
             "dap: readMemory {\"memoryReference\":\"0xE000ED28\",\"count\":4} -> 4 bytes",
@@ -995,24 +965,9 @@
       ],
       "calls": [
         {
-          "tool": "get_fault_info",
-          "args": {},
-          "text": "=== Cortex-M Fault Analysis ===\n\nHFSR  = 0x40000000\n  FORCED: Escalated fault (check CFSR for root cause)\n\nMMFSR = 0x00\n\nBFSR  = 0x82\n  BFARVALID: Faulting address = 0x60000000\n  PRECISERR: Precise data bus error\n\nUFSR  = 0x0000\n\nDFSR  = 0x00000008\n  VCATCH: Vector catch\n",
-          "traffic": [
-            "dap: threads {}",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED28\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED2C\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED30\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED34\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED38\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED3C\",\"count\":4} -> 4 bytes",
-            "dap: readMemory {\"memoryReference\":\"0xE000EDF0\",\"count\":4} -> 4 bytes"
-          ]
-        },
-        {
           "tool": "diagnose_fault",
           "args": {},
-          "text": "=== Fault diagnosis ===\nClass: BusFault escalated to HardFault (FORCED) — FORCED, BFARVALID, PRECISERR\nStop: SIGSEGV, halted in exception 3 (HardFault)\nFault address (BFAR): 0x60000000 (External RAM)\nException frame: MSP @ 0x20017fa8 (EXC_RETURN 0xfffffff9)\n  R0=0x5fffffec R1=0x00000020 R2=0x00000000 R3=0x20000010 R12=0x00000000\n  PC=0x0800027a ← faulting instruction  LR=0x08000303 (caller)  xPSR=0x21000000\n  PC is in Code\nRegisters now: PC=0x080001a4 SP=0x20017fa8 MSP=0x20017fa8 PSP=0x00000000\nCall stack (3):\n  #0 HardFault_Handler @ <no source>:? [frameId=1000]\n  #1 <signal handler called> @ <no source>:? [frameId=1001]\n  #2 led_toggle @ led.c:18 [frameId=1002]\nHypotheses:\n  1. [medium] Access to 0x60000000 (External RAM): a wild or stale pointer, or an index past the end of a buffer.\n     next: get_frame_variables on the faulting frame; read_memory around the address to see what is there\nNext: get_frame_variables on the faulting frame; read_memory around the address to see what is there",
+          "text": "=== Fault diagnosis ===\nClass: BusFault escalated to HardFault (FORCED) — FORCED, BFARVALID, PRECISERR\nStop: SIGSEGV, halted in exception 3 (HardFault)\nFault address (BFAR): 0x60000000 (External RAM)\nException frame: MSP @ 0x20017fa8 (EXC_RETURN 0xfffffff9)\n  R0=0x5fffffec R1=0x00000020 R2=0x00000000 R3=0x20000010 R12=0x00000000\n  PC=0x0800027a ← faulting instruction  LR=0x08000303 (caller)  xPSR=0x21000000\n  PC is in Code\nRegisters now: PC=0x080001a4 SP=0x20017fa8 MSP=0x20017fa8 PSP=0x00000000\nFault registers: HFSR=0x40000000 MMFSR=0x00 BFSR=0x82 UFSR=0x0000 DFSR=0x00000008\n  FORCED: Escalated fault (check CFSR for root cause)\n  BFARVALID: Faulting address = 0x60000000\n  PRECISERR: Precise data bus error\n  VCATCH: Vector catch\nCall stack (3):\n  #0 HardFault_Handler @ <no source>:? [frameId=1000]\n  #1 <signal handler called> @ <no source>:? [frameId=1001]\n  #2 led_toggle @ led.c:18 [frameId=1002]\nHypotheses:\n  1. [medium] Access to 0x60000000 (External RAM): a wild or stale pointer, or an index past the end of a buffer.\n     next: get_variables_values { frameId } on the faulting frame; read_memory around the address to see what is there\nNext: get_variables_values { frameId } on the faulting frame; read_memory around the address to see what is there",
           "traffic": [
             "dap: threads {}",
             "dap: readMemory {\"memoryReference\":\"0xE000ED28\",\"count\":4} -> 4 bytes",
@@ -1062,7 +1017,7 @@
         {
           "tool": "diagnose_fault",
           "args": {},
-          "text": "=== No fault flags set ===\nStop: breakpoint, exception 3 (HardFault), PC 0x080001a4\nCall stack:\n  #0 HardFault_Handler @ <no source>:?\n  #1 <signal handler called> @ <no source>:?\n  #2 led_toggle @ led.c:18\nThe fault status reads clear (CFSR and HFSR 0), yet the HardFault handler is active: the handler cleared it, or the debug server does not report it.\nNext: get_call_stack for where the exception came from.",
+          "text": "=== No fault flags set ===\nStop: breakpoint, exception 3 (HardFault), PC 0x080001a4\nFault registers: HFSR=0x00000000 MMFSR=0x00 BFSR=0x00 UFSR=0x0000 DFSR=0x00000000\nCall stack:\n  #0 HardFault_Handler @ <no source>:?\n  #1 <signal handler called> @ <no source>:?\n  #2 led_toggle @ led.c:18\nThe fault status reads clear (CFSR and HFSR 0), yet the HardFault handler is active: the handler cleared it, or the debug server does not report it.\nNext: get_call_stack for where the exception came from.",
           "traffic": [
             "dap: threads {}",
             "dap: readMemory {\"memoryReference\":\"0xE000ED28\",\"count\":4} -> 4 bytes",
@@ -1090,7 +1045,7 @@
     },
     {
       "name": "probe-wedged",
-      "description": "Halted in HardFault, then the probe wedges (#3): GDB answers threads, stack and registers from its caches, but every memory read fails, DHCSR included. The fault tools and read_memory answer PROBE_WEDGED with each strategy's cause and the hint of a launch session. Afterwards get_session_status names the DHCSR read that got no answer without reading, and check_target_connection reads DHCSR again.",
+      "description": "Halted in HardFault, then the probe wedges (#3): GDB answers threads, stack and registers from its caches, but every memory read fails, DHCSR included. diagnose_fault and read_memory answer PROBE_WEDGED with each strategy's cause and the hint of a launch session. Afterwards get_session_status names the DHCSR read that got no answer without reading, and check_target_connection reads DHCSR again.",
       "setup": [
         "event: output [console] \"In the Debug Console view you can interact directly with GDB.\"",
         "event: stopped {\"reason\":\"SIGSEGV\",\"threadId\":1,\"allThreadsStopped\":true}"
@@ -1105,24 +1060,10 @@
           ]
         },
         {
-          "tool": "get_fault_info",
-          "args": {},
-          "isError": true,
-          "text": "[PROBE_WEDGED] Memory reads fail and the debug port does not answer (DHCSR at 0xE000EDF0 unreadable: Unable to read memory. (@ 0xe000edf0)). Reading 0xE000ED28 — DAP readMemory: Unable to read memory. (@ 0xe000ed28); watch expression: empty result; MI read: Unable to read memory.\nThis session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and get_fault_info. If the fault state does not matter: cmsis_action load_and_debug.",
-          "traffic": [
-            "dap: threads {}",
-            "dap: readMemory {\"memoryReference\":\"0xE000ED28\",\"count\":4} -> error: \"Unable to read memory. (@ 0xe000ed28)\"",
-            "dap: stackTrace {\"threadId\":1,\"startFrame\":0,\"levels\":50}",
-            "dap: evaluate {\"expression\":\"*(unsigned int*)0xE000ED28\",\"context\":\"watch\",\"frameId\":1000} -> \"\"",
-            "dap: evaluate {\"expression\":\">-data-read-memory-bytes 0xE000ED28 4\",\"context\":\"repl\",\"frameId\":1000} -> error: \"Unable to read memory.\"",
-            "dap: readMemory {\"memoryReference\":\"0xE000EDF0\",\"count\":4} -> error: \"Unable to read memory. (@ 0xe000edf0)\""
-          ]
-        },
-        {
           "tool": "diagnose_fault",
           "args": {},
           "isError": true,
-          "text": "[PROBE_WEDGED] Memory reads fail and the debug port does not answer (DHCSR at 0xE000EDF0 unreadable: Unable to read memory. (@ 0xe000edf0)). Reading 0xE000ED28 — DAP readMemory: Unable to read memory. (@ 0xe000ed28); watch expression: empty result; MI read: Unable to read memory.\nThis session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and get_fault_info. If the fault state does not matter: cmsis_action load_and_debug.",
+          "text": "[PROBE_WEDGED] Memory reads fail and the debug port does not answer (DHCSR at 0xE000EDF0 unreadable: Unable to read memory. (@ 0xe000edf0)). Reading 0xE000ED28 — DAP readMemory: Unable to read memory. (@ 0xe000ed28); watch expression: empty result; MI read: Unable to read memory.\nThis session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and diagnose_fault. If the fault state does not matter: cmsis_action load_and_debug.",
           "traffic": [
             "dap: threads {}",
             "dap: readMemory {\"memoryReference\":\"0xE000ED28\",\"count\":4} -> error: \"Unable to read memory. (@ 0xe000ed28)\"",
@@ -1139,7 +1080,7 @@
             "length": 32
           },
           "isError": true,
-          "text": "[PROBE_WEDGED] Memory reads fail and the debug port does not answer (DHCSR at 0xE000EDF0 unreadable: Unable to read memory. (@ 0xe000edf0)). Reading 0x20017fa8 — DAP readMemory: Unable to read memory. (@ 0x20017fa8); watch expression: empty result; MI read: Unable to read memory.\nThis session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and get_fault_info. If the fault state does not matter: cmsis_action load_and_debug.",
+          "text": "[PROBE_WEDGED] Memory reads fail and the debug port does not answer (DHCSR at 0xE000EDF0 unreadable: Unable to read memory. (@ 0xe000edf0)). Reading 0x20017fa8 — DAP readMemory: Unable to read memory. (@ 0x20017fa8); watch expression: empty result; MI read: Unable to read memory.\nThis session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and diagnose_fault. If the fault state does not matter: cmsis_action load_and_debug.",
           "traffic": [
             "dap: threads {}",
             "dap: readMemory {\"memoryReference\":\"0x20017fa8\",\"count\":32} -> error: \"Unable to read memory. (@ 0x20017fa8)\"",
@@ -1152,7 +1093,7 @@
         {
           "tool": "get_session_status",
           "args": {},
-          "text": "State: stopped\nSession: CMSIS Debugger: pyOCD\nType: gdbtarget\nConfiguration: CMSIS Debugger: pyOCD\nDAP responsive: true (probe <n>ms)\nDetail: Stopped reason: SIGSEGV\nDiagnostics: serverVersion=<version>, liveSessionsInThisWindow=1 [CMSIS Debugger: pyOCD], vscodeActiveDebugSession=set\nHint: the session is stopped, but the last read of the core's debug status (DHCSR, <n>s ago) got no answer: memory and register reads fail with PROBE_WEDGED. check_target_connection reads it again. This session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and get_fault_info. If the fault state does not matter: cmsis_action load_and_debug.\n\nTool stats (this session): <trailer>",
+          "text": "State: stopped\nSession: CMSIS Debugger: pyOCD\nType: gdbtarget\nConfiguration: CMSIS Debugger: pyOCD\nDAP responsive: true (probe <n>ms)\nDetail: Stopped reason: SIGSEGV\nDiagnostics: serverVersion=<version>, liveSessionsInThisWindow=1 [CMSIS Debugger: pyOCD], vscodeActiveDebugSession=set\nHint: the session is stopped, but the last read of the core's debug status (DHCSR, <n>s ago) got no answer: memory and register reads fail with PROBE_WEDGED. check_target_connection reads it again. This session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and diagnose_fault. If the fault state does not matter: cmsis_action load_and_debug.\n\nTool stats (this session): <trailer>",
           "traffic": [
             "dap: threads {}"
           ]
@@ -1160,7 +1101,7 @@
         {
           "tool": "check_target_connection",
           "args": {},
-          "text": "Session: CMSIS Debugger: pyOCD (type=gdbtarget)\nConfiguration: CMSIS Debugger: pyOCD\nDAP probe: OK (<n>ms)\nTarget state: stopped, but the core does not answer (DHCSR at 0xE000EDF0 unreadable: Unable to read memory. (@ 0xe000edf0)): memory and register reads will fail with PROBE_WEDGED.\nThis session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and get_fault_info. If the fault state does not matter: cmsis_action load_and_debug.",
+          "text": "Session: CMSIS Debugger: pyOCD (type=gdbtarget)\nConfiguration: CMSIS Debugger: pyOCD\nDAP probe: OK (<n>ms)\nTarget state: stopped, but the core does not answer (DHCSR at 0xE000EDF0 unreadable: Unable to read memory. (@ 0xe000edf0)): memory and register reads will fail with PROBE_WEDGED.\nThis session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and diagnose_fault. If the fault state does not matter: cmsis_action load_and_debug.",
           "traffic": [
             "dap: threads {}",
             "dap: readMemory {\"memoryReference\":\"0xE000EDF0\",\"count\":4} -> error: \"Unable to read memory. (@ 0xe000edf0)\""
@@ -1177,10 +1118,10 @@
       ],
       "calls": [
         {
-          "tool": "get_fault_info",
+          "tool": "diagnose_fault",
           "args": {},
           "isError": true,
-          "text": "[PROBE_WEDGED] Memory reads fail and the debug port does not answer (DHCSR at 0xE000EDF0 unreadable: Unable to read memory. (@ 0xe000edf0)). Reading 0xE000ED28 — DAP readMemory: Unable to read memory. (@ 0xe000ed28); watch expression: empty result; MI read: Unable to read memory.\nThis session is attached to a GDB server that lives as long as its CMSIS Run task: cmsis_action detach, then cmsis_action attach reconnects without a reset (pyOCD lets the target run while detached and halts it on attach); then get_fault_info. If attach then fails with \"could not connect\", the server ended with its task (window closed or reloaded, stop_run): cmsis_action run in the window that owns the board starts it again, with a reset.",
+          "text": "[PROBE_WEDGED] Memory reads fail and the debug port does not answer (DHCSR at 0xE000EDF0 unreadable: Unable to read memory. (@ 0xe000edf0)). Reading 0xE000ED28 — DAP readMemory: Unable to read memory. (@ 0xe000ed28); watch expression: empty result; MI read: Unable to read memory.\nThis session is attached to a GDB server that lives as long as its CMSIS Run task: cmsis_action detach, then cmsis_action attach reconnects without a reset (pyOCD lets the target run while detached and halts it on attach); then diagnose_fault. If attach then fails with \"could not connect\", the server ended with its task (window closed or reloaded, stop_run): cmsis_action run in the window that owns the board starts it again, with a reset.",
           "traffic": [
             "dap: threads {}",
             "dap: readMemory {\"memoryReference\":\"0xE000ED28\",\"count\":4} -> error: \"Unable to read memory. (@ 0xe000ed28)\"",
@@ -2471,7 +2412,7 @@
         {
           "tool": "get_call_stack",
           "args": {},
-          "text": "Call stack (1 frame):\n  # 0  Reset_Handler  @ <no source>:? [frameId=1000]\n\nTip: use get_frame_variables with a frameId to inspect variables of a specific frame.",
+          "text": "Call stack (1 frame):\n  # 0  Reset_Handler  @ <no source>:? [frameId=1000]\n\nTip: get_variables_values { frameId } reads the variables of one of these frames.",
           "traffic": [
             "dap: threads {}",
             "dap: stackTrace {\"threadId\":1,\"startFrame\":0,\"levels\":50}"
@@ -2570,7 +2511,7 @@
         {
           "tool": "get_session_status",
           "args": {},
-          "text": "State: unresponsive\nSession: CMSIS Debugger: pyOCD\nType: gdbtarget\nConfiguration: CMSIS Debugger: pyOCD\nDAP responsive: false\nDetail: DAP threads probe timed out after <n>ms — probe/target may be hung.\nDiagnostics: serverVersion=<version>, liveSessionsInThisWindow=1 [CMSIS Debugger: pyOCD], vscodeActiveDebugSession=set\nHint: probe/GDB server is hung. This session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and get_fault_info. If the fault state does not matter: cmsis_action load_and_debug.\n\nTool rules: board, build, serial and documentation work goes through these tools, not the shell (see the server instructions). Procedures for CMSIS tasks come from knowledge_search and knowledge_get: look one up before you start.\n\nTool stats (this session): <trailer>",
+          "text": "State: unresponsive\nSession: CMSIS Debugger: pyOCD\nType: gdbtarget\nConfiguration: CMSIS Debugger: pyOCD\nDAP responsive: false\nDetail: DAP threads probe timed out after <n>ms — probe/target may be hung.\nDiagnostics: serverVersion=<version>, liveSessionsInThisWindow=1 [CMSIS Debugger: pyOCD], vscodeActiveDebugSession=set\nHint: probe/GDB server is hung. This session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and diagnose_fault. If the fault state does not matter: cmsis_action load_and_debug.\n\nTool rules: board, build, serial and documentation work goes through these tools, not the shell (see the server instructions). Procedures for CMSIS tasks come from knowledge_search and knowledge_get: look one up before you start.\n\nTool stats (this session): <trailer>",
           "traffic": [
             "dap: threads {} -> no answer"
           ]
@@ -2603,7 +2544,7 @@
           "tool": "pause_execution",
           "args": {},
           "isError": true,
-          "text": "[PROBE_WEDGED] Cannot pause: session state is 'unresponsive'.\nThe probe/GDB server is unresponsive. Call check_target_connection to confirm. This session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and get_fault_info. If the fault state does not matter: cmsis_action load_and_debug. Use get_session_status for a definitive, never-failing classification.",
+          "text": "[PROBE_WEDGED] Cannot pause: session state is 'unresponsive'.\nThe probe/GDB server is unresponsive. Call check_target_connection to confirm. This session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and diagnose_fault. If the fault state does not matter: cmsis_action load_and_debug. Use get_session_status for a definitive, never-failing classification.",
           "traffic": [
             "dap: threads {} -> no answer",
             "dap: pause {\"threadId\":1} -> no answer"
@@ -2663,7 +2604,7 @@
         {
           "tool": "diagnose_fault",
           "args": {},
-          "text": "=== Fault diagnosis ===\nClass: BusFault escalated to HardFault (FORCED) — FORCED, BFARVALID, PRECISERR\nStop: breakpoint, halted in exception 3 (HardFault)\nFault address (BFAR): 0x60000000 (External RAM)\nException frame: MSP @ 0x20017fa8 (EXC_RETURN 0xfffffff9)\n  R0=0x5fffffec R1=0x00000020 R2=0x00000000 R3=0x20000010 R12=0x00000000\n  PC=0x0800027a ← faulting instruction  LR=0x08000303 (caller)  xPSR=0x21000000\n  PC is in Code\nRegisters now: PC=0x080001a4 SP=0x20017fa8 MSP=0x20017fa8\nCall stack (3):\n  #0 HardFault_Handler @ <no source>:? [frameId=1000]\n  #1 <signal handler called> @ <no source>:? [frameId=1001]\n  #2 led_toggle @ led.c:18 [frameId=1002]\nHypotheses:\n  1. [medium] Access to 0x60000000 (External RAM): a wild or stale pointer, or an index past the end of a buffer.\n     next: get_frame_variables on the faulting frame; read_memory around the address to see what is there\nNext: get_frame_variables on the faulting frame; read_memory around the address to see what is there",
+          "text": "=== Fault diagnosis ===\nClass: BusFault escalated to HardFault (FORCED) — FORCED, BFARVALID, PRECISERR\nStop: breakpoint, halted in exception 3 (HardFault)\nFault address (BFAR): 0x60000000 (External RAM)\nException frame: MSP @ 0x20017fa8 (EXC_RETURN 0xfffffff9)\n  R0=0x5fffffec R1=0x00000020 R2=0x00000000 R3=0x20000010 R12=0x00000000\n  PC=0x0800027a ← faulting instruction  LR=0x08000303 (caller)  xPSR=0x21000000\n  PC is in Code\nRegisters now: PC=0x080001a4 SP=0x20017fa8 MSP=0x20017fa8\nFault registers: HFSR=0x40000000 MMFSR=0x00 BFSR=0x82 UFSR=0x0000 DFSR=0x00000008\n  FORCED: Escalated fault (check CFSR for root cause)\n  BFARVALID: Faulting address = 0x60000000\n  PRECISERR: Precise data bus error\n  VCATCH: Vector catch\nCall stack (3):\n  #0 HardFault_Handler @ <no source>:? [frameId=1000]\n  #1 <signal handler called> @ <no source>:? [frameId=1001]\n  #2 led_toggle @ led.c:18 [frameId=1002]\nHypotheses:\n  1. [medium] Access to 0x60000000 (External RAM): a wild or stale pointer, or an index past the end of a buffer.\n     next: get_variables_values { frameId } on the faulting frame; read_memory around the address to see what is there\nNext: get_variables_values { frameId } on the faulting frame; read_memory around the address to see what is there",
           "traffic": [
             "dap: threads {}",
             "dap: readMemory {\"memoryReference\":\"0xE000ED28\",\"count\":4} -> 4 bytes",
@@ -2730,7 +2671,7 @@
         {
           "tool": "get_session_status",
           "args": {},
-          "text": "State: unresponsive\nSession: CMSIS Debugger: pyOCD\nType: gdbtarget\nConfiguration: CMSIS Debugger: pyOCD\nDAP responsive: false\nDetail: DAP threads probe timed out after <n>ms — probe/target may be hung.\nDiagnostics: serverVersion=<version>, liveSessionsInThisWindow=1 [CMSIS Debugger: pyOCD], vscodeActiveDebugSession=set\nHint: probe/GDB server is hung. This session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and get_fault_info. If the fault state does not matter: cmsis_action load_and_debug.\n\nTool rules: board, build, serial and documentation work goes through these tools, not the shell (see the server instructions). Procedures for CMSIS tasks come from knowledge_search and knowledge_get: look one up before you start.\n\nTool stats (this session): <trailer>",
+          "text": "State: unresponsive\nSession: CMSIS Debugger: pyOCD\nType: gdbtarget\nConfiguration: CMSIS Debugger: pyOCD\nDAP responsive: false\nDetail: DAP threads probe timed out after <n>ms — probe/target may be hung.\nDiagnostics: serverVersion=<version>, liveSessionsInThisWindow=1 [CMSIS Debugger: pyOCD], vscodeActiveDebugSession=set\nHint: probe/GDB server is hung. This session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and diagnose_fault. If the fault state does not matter: cmsis_action load_and_debug.\n\nTool rules: board, build, serial and documentation work goes through these tools, not the shell (see the server instructions). Procedures for CMSIS tasks come from knowledge_search and knowledge_get: look one up before you start.\n\nTool stats (this session): <trailer>",
           "traffic": [
             "dap: threads {} -> no answer"
           ]
@@ -2765,12 +2706,12 @@
       ],
       "calls": [
         {
-          "tool": "get_fault_info",
+          "tool": "diagnose_fault",
           "args": {
             "timeoutMs": 15000
           },
           "isError": true,
-          "text": "[PROBE_WEDGED] Cannot read fault info: session state is 'unresponsive'.\nThe probe/GDB server is unresponsive. Call check_target_connection to confirm. This session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and get_fault_info. If the fault state does not matter: cmsis_action load_and_debug. Use get_session_status for a definitive, never-failing classification.",
+          "text": "[PROBE_WEDGED] Cannot diagnose the fault: session state is 'unresponsive'.\nThe probe/GDB server is unresponsive. Call check_target_connection to confirm. This session launched its own GDB server: detaching or stopping the session stops that server, and restart_debugging or cmsis_action load_and_debug re-flash and reset the target. To keep the fault state, ask the user to restart the GDB server without a reset (J-Link -nohalt -noreset, pyOCD -O connect_mode=attach) — do not start one yourself — then cmsis_action attach and diagnose_fault. If the fault state does not matter: cmsis_action load_and_debug. Use get_session_status for a definitive, never-failing classification.",
           "traffic": [
             "dap: threads {} -> no answer",
             "dap: threads {} -> no answer"
@@ -2799,7 +2740,7 @@
           "args": {},
           "text": "=== Debug Session Info ===\n  Session name: CMSIS Debugger: pyOCD\n  Debug type: gdbtarget\n  Program: <tmp>/project/out/Blinky/NUCLEO-F401RE/Debug/Blinky.elf\n  GDB: arm-none-eabi-gdb\n  Server: pyocd\n  Port: 3333\n  cbuild-run: <tmp>/project/out/Blinky+NUCLEO-F401RE.cbuild-run.yml\n  CMSIS target: NUCLEO-F401RE",
           "traffic": [
-            "command: cmsis-csolution.getActiveTargetSet"
+            "api: getActiveTarget"
           ]
         },
         {
@@ -2850,13 +2791,13 @@
           },
           "text": "✅ CMSIS 'build' succeeded on NUCLEO-F401RE (task 'cbuild Blinky.csolution.yml' exited 0 after <n>s, job b-1). The firmware is built — use cmsis_action load or load_and_debug to flash it.",
           "traffic": [
-            "command: cmsis-csolution.getSolutionFile",
-            "command: cmsis-csolution.getActiveTargetSet",
+            "api: getSolutionFile",
+            "api: getActiveTarget",
             "command: cmsis-csolution.build",
             "task: start \"cbuild Blinky.csolution.yml\"",
             "task: end \"cbuild Blinky.csolution.yml\" exitCode=0",
-            "command: cmsis-csolution.getSolutionFile",
-            "command: cmsis-csolution.getActiveTargetSet"
+            "api: getSolutionFile",
+            "api: getActiveTarget"
           ]
         },
         {
@@ -2867,12 +2808,12 @@
           "isError": true,
           "text": "[TASK_FAILED] ❌ CMSIS 'build' FAILED on NUCLEO-F401RE — task 'cbuild Blinky.csolution.yml' exited with code 2 after <n>s (job b-2).\nNo error lines: .cmsis/tools-environment.yml is missing (CMSIS Solution 1.70.1 and later write it), so cbuild was not re-run.\ncmsis_action build re-runs cbuild with --log itself when it can.\nget_recent_problems lists what the Problems panel shows; otherwise ask the user for the errors in the cbuild terminal — do not run cbuild yourself. Fix them, then cmsis_action build again. This is a terminal result — do not wait for an output file.",
           "traffic": [
-            "command: cmsis-csolution.getSolutionFile",
-            "command: cmsis-csolution.getActiveTargetSet",
+            "api: getSolutionFile",
+            "api: getActiveTarget",
             "command: cmsis-csolution.build",
             "task: start \"cbuild Blinky.csolution.yml\"",
             "task: end \"cbuild Blinky.csolution.yml\" exitCode=2",
-            "command: cmsis-csolution.getSolutionFile"
+            "api: getSolutionFile"
           ]
         },
         {
@@ -2882,13 +2823,13 @@
           },
           "text": "⚠️ CMSIS 'build' on NUCLEO-F401RE: task 'cbuild Blinky.csolution.yml' exited 0 after <n>s (job b-3), but that does not confirm the build. The image out/Blinky/NUCLEO-F401RE/Debug/Blinky.elf is missing, and CMSIS Solution reports exit 0 for a failed build too, so this build may have failed. It could not be checked: .cmsis/tools-environment.yml is missing (CMSIS Solution 1.70.1 and later write it), so cbuild was not re-run. Before you load this image, ask the user whether the build in the cbuild terminal succeeded — do not run cbuild yourself.\n\nNote: 1 new error in this window since you last looked — get_recent_problems {sinceSeq: <seq>}",
           "traffic": [
-            "command: cmsis-csolution.getSolutionFile",
-            "command: cmsis-csolution.getActiveTargetSet",
+            "api: getSolutionFile",
+            "api: getActiveTarget",
             "command: cmsis-csolution.build",
             "task: start \"cbuild Blinky.csolution.yml\"",
             "task: end \"cbuild Blinky.csolution.yml\" exitCode=0",
-            "command: cmsis-csolution.getSolutionFile",
-            "command: cmsis-csolution.getActiveTargetSet"
+            "api: getSolutionFile",
+            "api: getActiveTarget"
           ]
         }
       ]
@@ -2904,13 +2845,13 @@
           },
           "text": "✅ CMSIS 'rebuild' succeeded on NUCLEO-F401RE (task 'cbuild Blinky.csolution.yml --target all --rebuild --active NUCLEO-F401RE' exited 0 after <n>s, job rb-4). The firmware is rebuilt from scratch — use cmsis_action load or load_and_debug to flash it.",
           "traffic": [
-            "command: cmsis-csolution.getSolutionFile",
-            "command: cmsis-csolution.getActiveTargetSet",
+            "api: getSolutionFile",
+            "api: getActiveTarget",
             "command: cmsis-csolution.rebuild",
             "task: start \"cbuild Blinky.csolution.yml --target all --rebuild --active NUCLEO-F401RE\"",
             "task: end \"cbuild Blinky.csolution.yml --target all --rebuild --active NUCLEO-F401RE\" exitCode=0",
-            "command: cmsis-csolution.getSolutionFile",
-            "command: cmsis-csolution.getActiveTargetSet"
+            "api: getSolutionFile",
+            "api: getActiveTarget"
           ]
         },
         {
@@ -2920,8 +2861,8 @@
           },
           "text": "✅ CMSIS 'clean' succeeded on NUCLEO-F401RE (task 'cbuild Blinky.csolution.yml --clean --target all' exited 0 after <n>s, job c-5). Removed: out/Blinky/NUCLEO-F401RE/Debug/Blinky.elf. It covers the whole solution (CMSIS Solution: \"Clean All 'out' and 'tmp' Directories\"), not only this target: cmsis_action build before load or flash.",
           "traffic": [
-            "command: cmsis-csolution.getSolutionFile",
-            "command: cmsis-csolution.getActiveTargetSet",
+            "api: getSolutionFile",
+            "api: getActiveTarget",
             "command: cmsis-csolution.clean",
             "task: start \"cbuild Blinky.csolution.yml --clean --target all\"",
             "task: end \"cbuild Blinky.csolution.yml --clean --target all\" exitCode=0"
@@ -2934,8 +2875,8 @@
           },
           "text": "CMSIS 'stop_build' on NUCLEO-F401RE: nothing to stop — no build is running in this window.",
           "traffic": [
-            "command: cmsis-csolution.getSolutionFile",
-            "command: cmsis-csolution.getActiveTargetSet"
+            "api: getSolutionFile",
+            "api: getActiveTarget"
           ]
         }
       ]
@@ -2951,8 +2892,8 @@
           },
           "text": "CMSIS 'attach' completed on NUCLEO-F401RE — debug session survived the connect (t+<n>s: 1 thread(s), t+<n>s: 1 thread(s) — target threads present). State: {\n  \"sessionActive\": true,\n  \"configurationName\": \"CMSIS Debugger: pyOCD (attach)\",\n  \"stackTrace\": [],\n  \"breakpoints\": [],\n  \"fileFullPath\": null,\n  \"fileName\": null,\n  \"currentLine\": null,\n  \"currentLineContent\": null,\n  \"nextLines\": [],\n  \"frameId\": null,\n  \"threadId\": null,\n  \"frameName\": null\n}",
           "traffic": [
-            "command: cmsis-csolution.getSolutionFile",
-            "command: cmsis-csolution.getActiveTargetSet",
+            "api: getSolutionFile",
+            "api: getActiveTarget",
             "command: cmsis-csolution.cmsisAttachDebugger",
             "event: output [console] \"In the Debug Console view you can interact directly with GDB.\"",
             "event: stopped {\"reason\":\"breakpoint\",\"threadId\":1,\"allThreadsStopped\":true}",
@@ -2969,7 +2910,7 @@
           "args": {},
           "text": "=== Debug Session Info ===\n  Session name: CMSIS Debugger: pyOCD (attach)\n  Debug type: gdbtarget\n  Program: <tmp>/project/out/Blinky/NUCLEO-F401RE/Debug/Blinky.elf\n  GDB: arm-none-eabi-gdb\n  Server: pyocd\n  Port: 3333\n  cbuild-run: <tmp>/project/out/Blinky+NUCLEO-F401RE.cbuild-run.yml\n  CMSIS target: NUCLEO-F401RE",
           "traffic": [
-            "command: cmsis-csolution.getActiveTargetSet"
+            "api: getActiveTarget"
           ]
         },
         {
@@ -3111,8 +3052,8 @@
           "isError": true,
           "text": "[TASK_FAILED] CMSIS 'attach' on NUCLEO-F401RE started a debug session but it did NOT survive the initial connect — it ended before it came up.\nFor 'attach' this almost always means no GDB server is listening on the configured port: start the GDB server first, or use 'load_and_debug' (which launches one). No CMSIS Run task is alive in this window — cmsis_action run starts the GDB server without programming (the pyOCD task resets the target first); load_and_run programs first. Confirm with get_session_status / check_target_connection.\nRecent problems:\n  #<seq> warning dap error response to 'attach': could not connect: Operation timed out.",
           "traffic": [
-            "command: cmsis-csolution.getSolutionFile",
-            "command: cmsis-csolution.getActiveTargetSet",
+            "api: getSolutionFile",
+            "api: getActiveTarget",
             "command: cmsis-csolution.cmsisAttachDebugger",
             "dap: threads {} -> empty success (adapter not ready)",
             "adapter: response attach -> error: \"could not connect: Operation timed out.\""
@@ -3122,6 +3063,190 @@
           "tool": "get_session_status",
           "args": {},
           "text": "State: no-session\nDAP responsive: false\nDiagnostics: serverVersion=<version>, liveSessionsInThisWindow=0, vscodeActiveDebugSession=undefined\nCMSIS tasks: last clean ✅ <n>s ago; last rebuild ✅ <n>s ago; last build ⚠️ exit 0, not confirmed <n>s ago\nHint: no debug session is running in the VS Code window this call was routed to. Start one with cmsis_action load_and_debug (CMSIS targets) or start_debugging. If a session IS running and you expected to reach it, it is in a different window: call list_debug_windows to see which windows are registered and which one holds the session, then select_debug_window to pin it for this session. If you just reinstalled the extension, reload the window so the new build is active.\n\nTool rules: board, build, serial and documentation work goes through these tools, not the shell (see the server instructions). Procedures for CMSIS tasks come from knowledge_search and knowledge_get: look one up before you start.\n\nTool stats (this session): <trailer>",
+          "traffic": []
+        }
+      ]
+    },
+    {
+      "name": "cmsis-fvp-run-eot",
+      "description": "No session: cmsis_action load_and_run whose CMSIS Run is an FVP model; the application prints its test result and asks for an EOT shutdown, so the model ends with exit 0 inside the 2 s grace (#134). The run completed: the reply has the exit code, the run time and the output VS Code reported for the Run terminal (its last data arrives after the task's end), and no probe advice; status shows the result and the output again.",
+      "calls": [
+        {
+          "tool": "cmsis_action",
+          "args": {
+            "action": "load_and_run"
+          },
+          "text": "✅ CMSIS 'load_and_run' on NUCLEO-F401RE: 'CMSIS Load' exited 0 after <n>s, then 'CMSIS Run' ended by itself with exit code 0 after <n>s — the run completed, and nothing hosts a GDB server now (job r-6). An exit code is no test result: check the application's own result line in the output below.\nOutput of 'CMSIS Run' (5 lines):\ntelnetterminal0: Listening for serial connection on port 5000\nHello World\nTest_result: PASS\n\nInfo: Simulation is stopping. Reason: EOT received.",
+          "traffic": [
+            "api: getSolutionFile",
+            "api: getActiveTarget",
+            "command: cmsis-csolution.cmsisLoadAndRun",
+            "task: start \"CMSIS Load\"",
+            "task: end \"CMSIS Load\" exitCode=0",
+            "terminal: command \"FVP_Corstone_SSE-300 -f fvp_config.txt -a out/Blinky/NUCLEO-F401RE/Debug/Blinky.elf\" started",
+            "task: start \"CMSIS Run\"",
+            "task: end \"CMSIS Run\" exitCode=0",
+            "terminal: command ended"
+          ]
+        },
+        {
+          "tool": "cmsis_action",
+          "args": {
+            "action": "status"
+          },
+          "text": "No CMSIS job in flight in this window. Last results: load_and_run on NUCLEO-F401RE ✅ ended by itself, exit 0 <n>s ago (job r-6, 'CMSIS Run'); clean on NUCLEO-F401RE ✅ <n>s ago (job c-5, 'cbuild Blinky.csolution.yml --clean --target all'); rebuild on NUCLEO-F401RE ✅ <n>s ago (job rb-4, 'cbuild Blinky.csolution.yml --target all --rebuild --active NUCLEO-F401RE'); build on NUCLEO-F401RE ⚠️ exit 0, not confirmed <n>s ago (job b-3, 'cbuild Blinky.csolution.yml').\nBuild job b-3 exited 0, but that does not confirm it: The image out/Blinky/NUCLEO-F401RE/Debug/Blinky.elf is missing, and CMSIS Solution reports exit 0 for a failed build too, so this build may have failed. It could not be checked: .cmsis/tools-environment.yml is missing (CMSIS Solution 1.70.1 and later write it), so cbuild was not re-run. Before you load this image, ask the user whether the build in the cbuild terminal succeeded — do not run cbuild yourself.\nNo CMSIS task is running in this window.\nOutput of 'CMSIS Run' (5 lines):\ntelnetterminal0: Listening for serial connection on port 5000\nHello World\nTest_result: PASS\n\nInfo: Simulation is stopping. Reason: EOT received.",
+          "traffic": []
+        }
+      ]
+    },
+    {
+      "name": "status-active-solution",
+      "description": "No session, the CMSIS Solution extension active (#124): get_session_status names the csolution it has active and the workspace folder that holds it, then, once the extension answers \"\", that none is active.",
+      "calls": [
+        {
+          "tool": "get_session_status",
+          "args": {},
+          "text": "State: no-session\nDAP responsive: false\nDiagnostics: serverVersion=<version>, liveSessionsInThisWindow=0, vscodeActiveDebugSession=undefined\nActive solution: <tmp>/project/Blinky.csolution.yml (workspace folder <tmp>/project)\nActive target: NUCLEO-F401RE (declared: NUCLEO-F401RE)\nCMSIS tasks: last load_and_run ✅ ended by itself, exit 0 <n>s ago; last clean ✅ <n>s ago; last rebuild ✅ <n>s ago; last build ⚠️ exit 0, not confirmed <n>s ago\nHint: no debug session is running in the VS Code window this call was routed to. Start one with cmsis_action load_and_debug (CMSIS targets) or start_debugging. If a session IS running and you expected to reach it, it is in a different window: call list_debug_windows to see which windows are registered and which one holds the session, then select_debug_window to pin it for this session. If you just reinstalled the extension, reload the window so the new build is active.\n\nTool rules: board, build, serial and documentation work goes through these tools, not the shell (see the server instructions). Procedures for CMSIS tasks come from knowledge_search and knowledge_get: look one up before you start.\n\nTool stats (this session): <trailer>",
+          "traffic": [
+            "api: getSolutionFile",
+            "api: getActiveTarget"
+          ]
+        },
+        {
+          "tool": "get_session_status",
+          "args": {},
+          "text": "State: no-session\nDAP responsive: false\nDiagnostics: serverVersion=<version>, liveSessionsInThisWindow=0, vscodeActiveDebugSession=undefined\nActive solution: none in this VS Code window\nCMSIS tasks: last load_and_run ✅ ended by itself, exit 0 <n>s ago; last clean ✅ <n>s ago; last rebuild ✅ <n>s ago; last build ⚠️ exit 0, not confirmed <n>s ago\nHint: no debug session is running in the VS Code window this call was routed to. Start one with cmsis_action load_and_debug (CMSIS targets) or start_debugging. If a session IS running and you expected to reach it, it is in a different window: call list_debug_windows to see which windows are registered and which one holds the session, then select_debug_window to pin it for this session. If you just reinstalled the extension, reload the window so the new build is active.\n\nTool stats (this session): <trailer>",
+          "traffic": [
+            "api: getSolutionFile",
+            "api: getActiveTarget"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "open-solution-stray-drop-in",
+      "description": "No session, the CMSIS Solution extension active, the active csolution in a subfolder of the workspace folder and a .vscode.d/tasks.json at the folder root, which the extension never reads (#147): open_solution of that csolution, already active, ends with the file, the folder it belongs in and how the merge runs again; once a csolution lies at the root too (the root drop-in is then that one's) the note is gone; get_session_status then names the root csolution again.",
+      "calls": [
+        {
+          "tool": "cmsis_action",
+          "args": {
+            "action": "open_solution",
+            "path": "<tmp>/project/Sensor/Sensor.csolution.yml"
+          },
+          "text": "<tmp>/project/Sensor is open in this VS Code window. Active solution: <tmp>/project/Sensor/Sensor.csolution.yml, target NUCLEO-F401RE. Next: cmsis_action build, then load_and_debug.\n<tmp>/project/.vscode.d/tasks.json is not read: CMSIS Solution merges .vscode.d drop-ins from the active csolution's own folder only, so it belongs in <tmp>/project/Sensor/.vscode.d. If it was written for this csolution, move it there, or merge it with the file of the same name already there; never overwrite that file; then cmsis_action refresh (or the command Update Debug Tasks and Launch Configurations) merges the drop-in, provided the target set names a debugger.",
+          "traffic": [
+            "api: getSolutionFile",
+            "api: getActiveTarget"
+          ]
+        },
+        {
+          "tool": "cmsis_action",
+          "args": {
+            "action": "open_solution",
+            "path": "<tmp>/project/Sensor/Sensor.csolution.yml"
+          },
+          "text": "<tmp>/project/Sensor is open in this VS Code window. Active solution: <tmp>/project/Sensor/Sensor.csolution.yml, target NUCLEO-F401RE. Next: cmsis_action build, then load_and_debug.",
+          "traffic": [
+            "api: getSolutionFile",
+            "api: getActiveTarget"
+          ]
+        },
+        {
+          "tool": "get_session_status",
+          "args": {},
+          "text": "State: no-session\nDAP responsive: false\nDiagnostics: serverVersion=<version>, liveSessionsInThisWindow=0, vscodeActiveDebugSession=undefined\nActive solution: <tmp>/project/Blinky.csolution.yml (workspace folder <tmp>/project)\nActive target: NUCLEO-F401RE (declared: NUCLEO-F401RE)\nCMSIS tasks: last load_and_run ✅ ended by itself, exit 0 <n>s ago; last clean ✅ <n>s ago; last rebuild ✅ <n>s ago; last build ⚠️ exit 0, not confirmed <n>s ago\nHint: no debug session is running in the VS Code window this call was routed to. Start one with cmsis_action load_and_debug (CMSIS targets) or start_debugging. If a session IS running and you expected to reach it, it is in a different window: call list_debug_windows to see which windows are registered and which one holds the session, then select_debug_window to pin it for this session. If you just reinstalled the extension, reload the window so the new build is active.\n\nTool rules: board, build, serial and documentation work goes through these tools, not the shell (see the server instructions). Procedures for CMSIS tasks come from knowledge_search and knowledge_get: look one up before you start.\n\nTool stats (this session): <trailer>",
+          "traffic": [
+            "api: getSolutionFile",
+            "api: getActiveTarget"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "status-solution-too-old",
+      "description": "No session, CMSIS Solution 1.72.0 active, which offers API version 2 only: get_session_status says that the extension is too old and names no solution, cmsis_action build is refused with the hint to update, and no hidden command of the extension is run; cmsis_action status still answers.",
+      "calls": [
+        {
+          "tool": "get_session_status",
+          "args": {},
+          "text": "State: no-session\nDAP responsive: false\nDiagnostics: serverVersion=<version>, liveSessionsInThisWindow=0, vscodeActiveDebugSession=undefined\nCMSIS Solution 1.72.0 is too old: it offers no API version 3, so cmsis_query and cmsis_action are refused until the user updates it (to 1.74.0 or later); only cmsis_action status, and open_solution for a folder that is not open yet, still answer. flash and the debugging, documentation and build-artefact tools work as before.\nCMSIS tasks: last load_and_run ✅ ended by itself, exit 0 <n>s ago; last clean ✅ <n>s ago; last rebuild ✅ <n>s ago; last build ⚠️ exit 0, not confirmed <n>s ago\nHint: no debug session is running in the VS Code window this call was routed to. Start one with cmsis_action load_and_debug (CMSIS targets) or start_debugging. If a session IS running and you expected to reach it, it is in a different window: call list_debug_windows to see which windows are registered and which one holds the session, then select_debug_window to pin it for this session. If you just reinstalled the extension, reload the window so the new build is active.\n\nTool rules: board, build, serial and documentation work goes through these tools, not the shell (see the server instructions). Procedures for CMSIS tasks come from knowledge_search and knowledge_get: look one up before you start.\n\nTool stats (this session): <trailer>",
+          "traffic": []
+        },
+        {
+          "tool": "cmsis_action",
+          "args": {
+            "action": "build"
+          },
+          "isError": true,
+          "text": "[TOOL_DISABLED] CMSIS 'build' not attempted: the CMSIS Solution extension 1.72.0 offers no API version 3, so its active solution and target cannot be read.\nAsk the user to update the CMSIS Solution extension: this needs its API version 3, which CMSIS Solution 1.74.0 and later offer.",
+          "traffic": []
+        },
+        {
+          "tool": "cmsis_action",
+          "args": {
+            "action": "status"
+          },
+          "text": "No CMSIS job in flight in this window. Last results: load_and_run on NUCLEO-F401RE ✅ ended by itself, exit 0 <n>s ago (job r-6, 'CMSIS Run'); clean on NUCLEO-F401RE ✅ <n>s ago (job c-5, 'cbuild Blinky.csolution.yml --clean --target all'); rebuild on NUCLEO-F401RE ✅ <n>s ago (job rb-4, 'cbuild Blinky.csolution.yml --target all --rebuild --active NUCLEO-F401RE'); build on NUCLEO-F401RE ⚠️ exit 0, not confirmed <n>s ago (job b-3, 'cbuild Blinky.csolution.yml').\nBuild job b-3 exited 0, but that does not confirm it: The image out/Blinky/NUCLEO-F401RE/Debug/Blinky.elf is missing, and CMSIS Solution reports exit 0 for a failed build too, so this build may have failed. It could not be checked: .cmsis/tools-environment.yml is missing (CMSIS Solution 1.70.1 and later write it), so cbuild was not re-run. Before you load this image, ask the user whether the build in the cbuild terminal succeeded — do not run cbuild yourself.\nNo CMSIS task is running in this window.\nOutput of 'CMSIS Run' (5 lines):\ntelnetterminal0: Listening for serial connection on port 5000\nHello World\nTest_result: PASS\n\nInfo: Simulation is stopping. Reason: EOT received.",
+          "traffic": []
+        }
+      ]
+    },
+    {
+      "name": "cmsis-build-captured",
+      "description": "No session, a CMSIS Solution whose API version 3 hands out the result it captured for a build task (#140): cmsis_action build starts through build() of that API, not the command, and succeeds on cbuild's own exit code with the warnings of its output, without a check of the image; the next build fails with the error lines of its output, without a re-run of cbuild; get_recent_problems lists the lines of both builds.",
+      "calls": [
+        {
+          "tool": "cmsis_action",
+          "args": {
+            "action": "build"
+          },
+          "text": "✅ CMSIS 'build' succeeded on NUCLEO-F401RE (task 'cbuild --active \"\" --schema --packs' exited 0 after <n>s, cbuild's own exit code, job b-7). The firmware is built — use cmsis_action load or load_and_debug to flash it.\n5 warnings in its output:\n  warning csolution: file '/work/Blinky/RTE/Device/nRF52833_xxAA/arm_startup_nrf52833.s.base' not found; base version unknown\n  warning: argument unused during compilation: '-MD' [-Wunused-command-line-argument]\n  warning: argument unused during compilation: '-MT …' [-Wunused-command-line-argument]\n  warning: argument unused during compilation: '-MF …' [-Wunused-command-line-argument]\n  warning A1950W: The legacy armasm assembler is deprecated. Consider using the armclang integrated assembler instead.\nFull output: out/cmsis-developer-assistant/build-NUCLEO-F401RE.log (get_build_diagnostics reads it).",
+          "traffic": [
+            "api: getSolutionFile",
+            "api: getActiveTarget",
+            "api: build({\"clean\":false,\"rebuild\":false,\"packs\":true})",
+            "getBuildResult: \"cbuild --active \\\"\\\" --schema --packs\"",
+            "api: getSolutionFile",
+            "api: getActiveTarget",
+            "task: start \"cbuild --active \\\"\\\" --schema --packs\"",
+            "task: end \"cbuild --active \\\"\\\" --schema --packs\" exitCode=0"
+          ]
+        },
+        {
+          "tool": "cmsis_action",
+          "args": {
+            "action": "build"
+          },
+          "isError": true,
+          "text": "[TASK_FAILED] ❌ CMSIS 'build' FAILED on NUCLEO-F401RE — task 'cbuild --active \"\" --schema --packs' exited with code 1 after <n>s (job b-8).\n3 errors in the build's own output (cbuild exit 1), 1 warning:\n  …/work/Blinky/Blinky.c:43:19 error: expected parameter declarator\n  …/work/Blinky/Blinky.c:43:19 error: expected ')'\n  …/work/Blinky/Blinky.c:43:36 error: expected function body after function declarator\n  ninja FAILED: …/work/Blinky/Blinky.o\n  ninja FAILED: …/src/Blinky.Debug+microbit-v2-stamp/Blinky.Debug+microbit-v2-build\n  warning csolution: file '/work/Blinky/RTE/Device/nRF52833_xxAA/arm_startup_nrf52833.s.base' not found; base version unknown\nFull log: out/cmsis-developer-assistant/build-NUCLEO-F401RE.log (get_build_diagnostics reads it).\nFix the first error, then cmsis_action build again. This is a terminal result — do not wait for an output file.",
+          "traffic": [
+            "api: getSolutionFile",
+            "api: getActiveTarget",
+            "api: build({\"clean\":false,\"rebuild\":false,\"packs\":true})",
+            "getBuildResult: \"cbuild --active \\\"\\\" --schema --packs\"",
+            "api: getSolutionFile",
+            "api: getActiveTarget",
+            "task: start \"cbuild --active \\\"\\\" --schema --packs\"",
+            "task: end \"cbuild --active \\\"\\\" --schema --packs\" exitCode=1"
+          ]
+        },
+        {
+          "tool": "get_recent_problems",
+          "args": {
+            "sources": [
+              "build"
+            ],
+            "limit": 8
+          },
+          "text": "… <n> older record(s) left out: raise limit (at most 50) or narrow sources or minSeverity.\n#<seq> warning build argument unused during compilation: '-MT …' [-Wunused-command-line-argument]\n#<seq> warning build argument unused during compilation: '-MF …' [-Wunused-command-line-argument]\n#<seq> warning build The legacy armasm assembler is deprecated. Consider using the armclang integrated assembler instead. [A1950W]\n#<seq> error build [TASK_FAILED] 'cbuild --active \"\" --schema --packs' exited with code 1 on NUCLEO-F401RE (job b-8) → cmsis_action {action:'status'} shows its error lines.\n#<seq> error build [BUILD_ERROR] /work/Blinky/Blinky.c:43:19: expected parameter declarator\n#<seq> error build [BUILD_ERROR] /work/Blinky/Blinky.c:43:19: expected ')'\n#<seq> error build [BUILD_ERROR] /work/Blinky/Blinky.c:43:36: expected function body after function declarator\n#<seq> warning build file '/work/Blinky/RTE/Device/nRF52833_xxAA/arm_startup_nrf52833.s.base' not found; base version unknown (×2)\nnextSeq=<seq>",
+          "traffic": []
+        },
+        {
+          "tool": "cmsis_action",
+          "args": {
+            "action": "status"
+          },
+          "text": "No CMSIS job in flight in this window. Last results: build on NUCLEO-F401RE ❌ exit 1 <n>s ago (job b-8, 'cbuild --active \"\" --schema --packs'); load_and_run on NUCLEO-F401RE ✅ ended by itself, exit 0 <n>s ago (job r-6, 'CMSIS Run'); clean on NUCLEO-F401RE ✅ <n>s ago (job c-5, 'cbuild Blinky.csolution.yml --clean --target all'); rebuild on NUCLEO-F401RE ✅ <n>s ago (job rb-4, 'cbuild Blinky.csolution.yml --target all --rebuild --active NUCLEO-F401RE').\nBuild job b-8 failed: 3 errors in the build's own output (cbuild exit 1), 1 warning:\n  …/work/Blinky/Blinky.c:43:19 error: expected parameter declarator\n  …/work/Blinky/Blinky.c:43:19 error: expected ')'\n  …/work/Blinky/Blinky.c:43:36 error: expected function body after function declarator\n  ninja FAILED: …/work/Blinky/Blinky.o\n  ninja FAILED: …/src/Blinky.Debug+microbit-v2-stamp/Blinky.Debug+microbit-v2-build\n  warning csolution: file '/work/Blinky/RTE/Device/nRF52833_xxAA/arm_startup_nrf52833.s.base' not found; base version unknown\nFull log: out/cmsis-developer-assistant/build-NUCLEO-F401RE.log (get_build_diagnostics reads it).\nNo CMSIS task is running in this window.\nOutput of 'CMSIS Run' (5 lines):\ntelnetterminal0: Listening for serial connection on port 5000\nHello World\nTest_result: PASS\n\nInfo: Simulation is stopping. Reason: EOT received.",
           "traffic": []
         }
       ]

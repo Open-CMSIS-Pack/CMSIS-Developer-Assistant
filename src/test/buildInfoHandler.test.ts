@@ -30,6 +30,7 @@ import { BuildInfoHandler, parseAddress } from '../buildInfoHandler';
 import { parseCbuildRunOutputs, parseCbuildYml, resolveBuildContext } from '../core/buildInfo/artifacts';
 import { walkGlob } from '../core/buildInfo/glob';
 import { BuildInfoHost, BuildInfoLog, defaultBuildInfoSettings } from '../core/buildInfo/host';
+import { resultLogPath } from '../core/buildResult';
 import { ToolError, textOf } from '../core/toolResult';
 import { BUILDINFO_FIXTURES } from './buildInfoElf.test';
 import { SAMPLE_CBUILD_RUN } from './cbuildRun.test';
@@ -308,6 +309,19 @@ suite('BuildInfoHandler (end to end)', () => {
         assert.deepStrictEqual([parseAddress('0x0800_1234'), parseAddress('08001234h'), parseAddress('4096'), parseAddress('08001234'), parseAddress('g')], [0x08001234, 0x08001234, 4096, 0x08001234, undefined]);
     });
 
+    test('lookup_symbol hands one found symbol over to source_find when the session offers the source tools, and only then', async () => {
+        const HAND_OVER = /\nIn the source: source_find \{ name: 'compute_crc' \} says where it is declared and defined\.$/;
+        assert.doesNotMatch(textOf(await handler.handleLookupSymbol({ target: 'NUCLEO', name: 'compute_crc' })), /source_find/, 'source browsing is off');
+        const browsing = new BuildInfoHandler({ ...world.host, sourceBrowsing: () => true }, { timeoutMs: 30_000, workspaceRoot: () => world.workspace });
+        assert.match(textOf(await browsing.handleLookupSymbol({ target: 'NUCLEO', name: 'compute_crc' })), HAND_OVER);
+        assert.match(textOf(await browsing.handleLookupSymbol({ target: 'NUCLEO', name: 'Compute_CRC' })), HAND_OVER, 'the name as the image spells it');
+        assert.match(textOf(await browsing.handleLookupSymbol({ target: 'NUCLEO', address: '0x0800010a' })), HAND_OVER);
+        // Several substring matches, no match, an address no symbol covers: nothing to hand over.
+        for (const args of [{ name: 'crc' }, { name: 'HAL_Init' }, { address: '0x20040010' }]) {
+            assert.doesNotMatch(textOf(await browsing.handleLookupSymbol({ target: 'NUCLEO', ...args })), /source_find/, JSON.stringify(args));
+        }
+    });
+
     test('get_section_layout', async () => {
         const text = textOf(await handler.handleGetSectionLayout({ target: 'NUCLEO', top: 2 }));
         assert.match(text, /^Segments \[Blinky\.axf\]:$/m);
@@ -381,7 +395,62 @@ suite('BuildInfoHandler (end to end)', () => {
         assert.match(textOf(await twoRoots.handleGetBuildDiagnostics({ file: path.join(other, 'build.log') })), /^Status: ok — Build summary: 1 succeeded, 0 failed/m);
         const noLogs = new BuildInfoHandler({ ...world.host, settings: () => ({ ...defaultBuildInfoSettings, logGlobs: ['**/nothing/*.log'] }) }, { timeoutMs: 5000 });
         const none = textOf(await noLogs.handleGetBuildDiagnostics({ target: 'NUCLEO' }));
-        assert.match(none, /^No build log found \(searched \*\*\/nothing\/\*\.log\)\. The CMSIS Solution extension runs cbuild in a terminal and keeps no log file\. cmsis_action build shows the error lines of a failed build itself: it re-runs cbuild with --log into out\/cmsis-developer-assistant\/build-diagnostic\.log, which this tool then reads\. Pass file: <path> for a log the user saved elsewhere\. Do not run cbuild yourself\.$/m);
+        assert.match(none, /^No build log found \(searched \*\*\/nothing\/\*\.log\)\. The CMSIS Solution extension runs cbuild in a terminal and keeps no log file\. cmsis_action build shows the error lines of a failed build itself and writes the log this tool reads: cbuild's output into out\/cmsis-developer-assistant\/build-<target>\.log when CMSIS Solution hands it out, else, after a failed build, a re-run of cbuild with --log into out\/cmsis-developer-assistant\/build-diagnostic\.log\. Pass file: <path> for a log the user saved elsewhere\. Do not run cbuild yourself\.$/m);
+    });
+
+    test('get_build_diagnostics: the captured log of the target asked for, not the newer one of another target', async () => {
+        const nucleoLog = path.join(world.workspace, ...resultLogPath('NUCLEO-F756ZG@Debug').split('/'));
+        const fvpLog = path.join(world.workspace, ...resultLogPath('FVP').split('/'));
+        fs.mkdirSync(path.dirname(nucleoLog), { recursive: true });
+        try {
+            fs.copyFileSync(path.join(BUILDINFO_FIXTURES, 'build-ok.log'), nucleoLog);
+            fs.copyFileSync(path.join(BUILDINFO_FIXTURES, 'build-failed.log'), fvpLog);
+            // Both newer than out/build.log, and the other target's the newest of all.
+            const later = (seconds: number): Date => new Date(Date.now() + seconds * 1000);
+            fs.utimesSync(nucleoLog, later(60), later(60));
+            fs.utimesSync(fvpLog, later(120), later(120));
+            const nucleo = textOf(await handler.handleGetBuildDiagnostics({ target: 'NUCLEO' }));
+            assert.match(nucleo, /^Build: target NUCLEO-F756ZG, /m);
+            assert.match(nucleo, /^Build log: out\/cmsis-developer-assistant\/build-NUCLEO-F756ZG@Debug\.log /m);
+            assert.match(nucleo, /^Status: ok — Build summary: 1 succeeded, 0 failed/m);
+            assert.doesNotMatch(nucleo, /build-FVP\.log/, 'not even among the other logs');
+            const fvp = textOf(await handler.handleGetBuildDiagnostics({ target: 'FVP' }));
+            assert.match(fvp, /^Build log: out\/cmsis-developer-assistant\/build-FVP\.log /m);
+            assert.match(fvp, /^Status: FAILED — /m);
+            assert.doesNotMatch(fvp, /build-NUCLEO-F756ZG@Debug\.log/);
+            assert.match(textOf(await handler.handleListBuildArtifacts({ target: 'NUCLEO' })),
+                /^Newest build log: out\/cmsis-developer-assistant\/build-NUCLEO-F756ZG@Debug\.log · .* — ok, /m);
+        } finally {
+            fs.rmSync(path.dirname(nucleoLog), { recursive: true, force: true });
+        }
+    });
+
+    test('get_build_diagnostics: the captured log of another solution with the same target type is not this one\'s', async () => {
+        const root = path.join(world.root, 'twosol');
+        const run = (name: string): string => `cbuild-run:\n  generated-by: csolution version 2.14.1\n  solution: ${name}.csolution.yml\n  target-type: Debug\n`
+            + `  compiler: GCC\n  device: ARM::SSE-300-MPS3\n  device-pack: ARM::V2M_MPS3_SSE_300_BSP@1.5.0\n  output:\n    - file: out/${name}/Debug/${name}.elf\n      type: elf\n`;
+        const folders = ['A', 'B'].map((name) => {
+            const dir = path.join(root, name);
+            fs.mkdirSync(dir, { recursive: true });
+            fs.writeFileSync(path.join(dir, `${name}.csolution.yml`), 'solution:\n');
+            // The run file at the solution's root, as some layouts write it; the captured log lies under out/.
+            fs.writeFileSync(path.join(dir, `${name}+Debug.cbuild-run.yml`), run(name));
+            return dir;
+        });
+        const logOf = (dir: string): string => path.join(dir, ...resultLogPath('Debug').split('/'));
+        fs.mkdirSync(path.dirname(logOf(folders[1])), { recursive: true });
+        fs.copyFileSync(path.join(BUILDINFO_FIXTURES, 'build-failed.log'), logOf(folders[1]));
+        const host: BuildInfoHost = { ...world.host, workspaceFolders: () => folders,
+            findFiles: async (glob) => folders.flatMap((dir) => walkGlob(dir, glob)) };
+        const h = new BuildInfoHandler(host, { timeoutMs: 30_000, workspaceRoot: () => folders[0] });
+        const a = textOf(await h.handleGetBuildDiagnostics({ target: 'A+Debug' }));
+        assert.doesNotMatch(a, /twosol[\\/]B[\\/]/, a);
+        assert.doesNotMatch(a, /^Status: FAILED/m, a);
+        fs.mkdirSync(path.dirname(logOf(folders[0])), { recursive: true });
+        fs.copyFileSync(path.join(BUILDINFO_FIXTURES, 'build-ok.log'), logOf(folders[0]));
+        const own = textOf(await h.handleGetBuildDiagnostics({ target: 'A+Debug' }));
+        assert.match(own, /^Build log: out\/cmsis-developer-assistant\/build-Debug\.log /m, 'the target\'s own log is found beside a run file at the solution\'s root');
+        assert.match(own, /^Status: ok/m, own);
     });
 
     test('no build output yet, timeout fence, failure text', async () => {

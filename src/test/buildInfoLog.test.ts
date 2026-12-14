@@ -22,11 +22,28 @@
 
 import * as assert from 'assert';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { looksLikeBuildLog, parseBuildLog, readBuildLog, shortPath } from '../core/buildInfo/buildLog';
+import { resultLogHeader } from '../core/buildResult';
 import { BUILDINFO_FIXTURES } from './buildInfoElf.test';
 
 suite('buildInfo/buildLog', () => {
+    test('ninja\'s own error line is an error with the missing file (FRDM-MCXA156 run, 2026-11-17)', () => {
+        const summary = parseBuildLog([
+            'CMake 4.2.1 or newer is recommended for CMSIS-Toolbox. You are using CMake 3.31.5.',
+            "ninja: error: '/ws/sds_recordings/p3t1755_avg.5.sds', needed by '/ws/HelloExecutorch/model/src/model_pte.h', missing and no known rule to make it",
+        ].join('\n'), 'build.log');
+        assert.strictEqual(summary.errors, 1);
+        assert.strictEqual(summary.ok, false);
+        // The recommendation above it is a warning of its own (#140), no error.
+        const [recommended, d] = summary.diagnostics;
+        assert.deepStrictEqual([recommended.severity, recommended.code, summary.warnings], ['warning', 'tool-version', 1]);
+        assert.strictEqual(d.tool, 'ninja');
+        assert.strictEqual(d.file, '/ws/sds_recordings/p3t1755_avg.5.sds');
+        assert.match(d.message, /^missing and no known rule to make it \(needed by .*model_pte\.h\)$/);
+    });
+
     test('a failed cbuild run: contexts, status, folded diagnostics of every tool', () => {
         const s = readBuildLog(path.join(BUILDINFO_FIXTURES, 'build-failed.log'));
         assert.deepStrictEqual(s.contexts, ['Blinky.Debug+NUCLEO-F756ZG', 'Blinky.Debug+FVP']);
@@ -120,6 +137,31 @@ suite('buildInfo/buildLog', () => {
         assert.deepStrictEqual(s.failedSteps, ['…/Test/DUT/startup_stm32f746xx.o']);
     });
 
+    test('a CMake message that continues after a blank line keeps its text: the path of a missing source file (#144)', () => {
+        const s = parseBuildLog([
+            'CMake Error at C:/w/SEGGER-RTT/tmp/CMakeLists.txt:91 (add_library):',
+            '  Cannot find source file:',
+            '',
+            '    C:/Users/dev/AppData/Local/Arm/Packs/Vendor/DFP/1.0.0/Source/system.c',
+            '',
+            '  Tried extensions .c .C .c++ .cc .cpp .cxx .cu .mpp .m .M .mm .ixx .cppm',
+            '  .ccm .cxxm .c++m .h .hh .h++ .hm .hpp .hxx .in .txx .f .F .for .f77 .f90',
+            '',
+            '',
+            'CMake Error at C:/w/SEGGER-RTT/tmp/CMakeLists.txt:91 (add_library):',
+            '  No SOURCES given to target: Group_Device',
+            '',
+            'CMake Warning (dev) at CMakeLists.txt:3 (project):',
+            '  Policy CMP0048 is not set',
+            'Call Stack (most recent call first):',
+        ].join('\r\n'), 'cmake.log');
+        assert.deepStrictEqual(s.diagnostics.map((d) => [d.severity, d.file, d.line, d.message]), [
+            ['error', 'C:/w/SEGGER-RTT/tmp/CMakeLists.txt', 91,
+                'Cannot find source file: C:/Users/dev/AppData/Local/Arm/Packs/Vendor/DFP/1.0.0/Source/system.c'],
+            ['error', 'C:/w/SEGGER-RTT/tmp/CMakeLists.txt', 91, 'No SOURCES given to target: Group_Device'],
+        ]);
+    });
+
     test('csolution lines with the YAML file\'s location before " - ": Windows and POSIX paths, spaces, no line, CRLF', () => {
         // A tester's schema error (Windows), the forms the knowledge index cites, and the plain form without a location.
         const s = parseBuildLog([
@@ -144,9 +186,43 @@ suite('buildInfo/buildLog', () => {
         assert.deepStrictEqual([s.errors, s.warnings, s.notes, s.ok], [6, 1, 0, false]);
     });
 
+    test('unused-argument warnings fold over a per-file operand only: two headers given by -include stay two', () => {
+        const line = (option: string): string => `armclang: warning: argument unused during compilation: '${option}' [-Wunused-command-line-argument]`;
+        const s = parseBuildLog([line('-include board.h'), line('-include config.h'), line('-MF a.d'), line('-MF b.d')].join('\n'), 'b.log');
+        assert.deepStrictEqual(s.diagnostics.map((d) => [d.message, d.count]), [
+            ['argument unused during compilation: \'-include board.h\'', 1],
+            ['argument unused during compilation: \'-include config.h\'', 1],
+            ['argument unused during compilation: \'-MF …\'', 2],
+        ]);
+    });
+
+    test('a captured log whose cbuild exit code is not 0 is a failed build, also without a line the parser knows', () => {
+        const failed = parseBuildLog(resultLogHeader('CMSIS Build', 1) + 'segmentation fault\n', 'build-Debug.log');
+        assert.strictEqual(failed.ok, false);
+        const plain = parseBuildLog(resultLogHeader('CMSIS Build', 0) + 'nothing to say\n', 'build-Debug.log');
+        assert.strictEqual(plain.ok, undefined, 'exit 0 without a summary line says no more than before');
+    });
+
+    test('a non-zero exit code of the captured header wins over one context\'s success, also when only the tail of a large log is read', () => {
+        const mixed = resultLogHeader('CMSIS Build', 1) + 'Building context: Blinky.Debug+A\nninja: no work to do.\nBuilding context: Blinky.Debug+B\nsegmentation fault\n';
+        assert.strictEqual(parseBuildLog(mixed, 'build-Debug.log').ok, false, 'cbuild crashed in the second context');
+        const ok = resultLogHeader('CMSIS Build', 0) + 'ninja: no work to do.\n';
+        assert.strictEqual(parseBuildLog(ok, 'build-Debug.log').ok, true, 'exit 0 and a success line stay ok');
+
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cda-buildlog-'));
+        try {
+            const large = path.join(dir, 'build-Debug.log');
+            fs.writeFileSync(large, resultLogHeader('CMSIS Build', 1) + 'compiling a file\n'.repeat(2_000) + 'segmentation fault\n');
+            assert.strictEqual(readBuildLog(large, 4_096).ok, false, 'the header is read although only the tail is parsed');
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     test('looksLikeBuildLog and shortPath', () => {
         assert.ok(looksLikeBuildLog(path.join(BUILDINFO_FIXTURES, 'build-ok.log')));
-        const tmp = path.join(BUILDINFO_FIXTURES, '..', '..', '..', '..', 'out', 'not-a-build.log.tmp');
+        // One file per process: Stryker's workers run this suite side by side in one sandbox.
+        const tmp = path.join(BUILDINFO_FIXTURES, '..', '..', '..', '..', 'out', `not-a-build.${process.pid}.log.tmp`);
         fs.mkdirSync(path.dirname(tmp), { recursive: true });
         fs.writeFileSync(tmp, 'serial capture 12:00:01 temperature 21.5\n');
         try { assert.ok(!looksLikeBuildLog(tmp)); } finally { fs.unlinkSync(tmp); }

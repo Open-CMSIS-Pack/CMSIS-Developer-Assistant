@@ -41,7 +41,7 @@ explains what it tried`, `get_debug_instructions serves the breakpoints topic`; 
 | 1.4 | `get_debug_instructions { topic: "nonsense" }` | `Unknown topic 'nonsense'. Showing the overview.` — no error |
 | 1.5 | `lookup_peripheral {}` | Peripheral list of the project's SVD (from `out/**/*.cbuild-run.yml`), or `No SVD file found for a lookup. Tried: …` naming each location |
 | 1.6 | `lookup_peripheral { name: "gpio" }` | `… is not in the SVD … Did you mean: GPIO0, GPIO1 …` — suggestions, never a silent pick |
-| 1.7 | `lookup_register { peripheral: "<one from 1.5>", register: "<one>" }` | Address, access, reset value, bit fields `[hi:lo]`, enumerated values inline, `Next: read_peripheral_register …` |
+| 1.7 | `lookup_peripheral { name: "<one from 1.5>", register: "<one>" }` | Address, access, reset value, bit fields `[hi:lo]`, enumerated values inline, `Next: read_peripheral_register …` |
 | 1.8 | `lookup_peripheral { address: "<a register address from 1.7>" }` | `0x… = PERIPH.REG — offset … in PERIPH @ …` |
 | 1.9 | `lookup_peripheral { address: "0x20000000" }` | `… not inside any peripheral … that is the SRAM region (0x20000000–0x3fffffff)` |
 | 1.10 | `get_session_status` | `State: no-session` … and a trailing `Tool stats (this session): N calls · … returned · …` counting 1.2–1.9 |
@@ -69,7 +69,7 @@ explains what it tried`, `get_debug_instructions serves the breakpoints topic`; 
 |---|----|--------|
 | 2b.1 | List tools | 55 tools; the `initialize` instructions gain the documentation and build-artefact sentences |
 | 2b.2 | `list_target_docs {}` on the built project | The DFP/BSP `<book>` documents with ids and state, the Arm documents for the core (`arm/…`), `workspace/…` for a PDF dropped into `docs/` |
-| 2b.3 | `search_target_docs { query: "<a register name from lookup_register>" }` | Ranked pages with `<doc id> <edition> p.<n> §section` and a snippet; first call on a document takes seconds (extraction), the second is instant |
+| 2b.3 | `search_target_docs { query: "<a register name from lookup_peripheral>" }` | Ranked pages with `<doc id> <edition> p.<n> §section` and a snippet; first call on a document takes seconds (extraction), the second is instant |
 | 2b.4 | `get_peripheral_docs { peripheral: "<USART1 / UART0 / …>" }` | Registers from the SVD, chapters with page ranges, per-register pages, clock/reset bits, IRQs — all cited; ≤ `maxChars` |
 | 2b.5 | `read_doc_pages { doc: "<id>", pages: "<n>" }` | The page text with the `— title [edition] p.n —` separator |
 | 2b.6 | `list_build_artifacts {}`, `get_memory_usage {}`, `lookup_symbol { name: "main" }`, `get_build_diagnostics {}` | ELF/map/log of the built context; Flash/RAM per region; `main` with address/size/section; the errors/warnings of the newest log or "no log" with the `cbuild … --log` hint |
@@ -86,10 +86,10 @@ what you want); open it in the window, build, `load_and_debug`, `continue_execut
 
 | overlay | `diagnose_fault` must say | also check |
 |---------|---------------------------|------------|
-| `divide-by-zero` | `Class: UsageFault — DIVBYZERO`, `Exception frame: MSP @ …`, `PC=… ← faulting instruction`, hypothesis 1 `[high] Integer division by zero…`, `Next: get_frame_variables …` | `get_fault_info` still prints the classic `=== Cortex-M Fault Analysis ===` block, now with `UFSR  = 0x0200 / DIVBYZERO` |
+| `divide-by-zero` | `Class: UsageFault — DIVBYZERO`, `Exception frame: MSP @ …`, `PC=… ← faulting instruction`, hypothesis 1 `[high] Integer division by zero…`, `Next: get_variables_values { frameId } …` | the `Fault registers:` line shows `UFSR=0x0200`, with `DIVBYZERO: Divide by zero` under it |
 | `undefined-instruction` | `UNDEFINSTR`, `PC is in SRAM — not code`, hypotheses: `Execution left the code region` **and** `Undefined instruction at 0x2…` | stacked `LR=` is the caller in `Blinky` |
 | `stack-overflow` | `Class: UsageFault — STKOF`, hypothesis `[high] Stack overflow … (MSP 0x… is below its limit 0x…)`, `Registers now: … MSPLIM=…` | `get_call_stack` shows `pattern_value` repeated |
-| `unaligned-access` | `UNALIGNED`, hypothesis `Unaligned access with UNALIGN_TRP set…`, `Next: get_frame_variables …` | stacked `R0`–`R3` show `buf + 1` odd address |
+| `unaligned-access` | `UNALIGNED`, hypothesis `Unaligned access with UNALIGN_TRP set…`, `Next: get_variables_values { frameId } …` | stacked `R0`–`R3` show `buf + 1` odd address |
 | on a board: an unclocked peripheral write | `Fault address (BFAR): 0x4000… = I2C1.CR1 (Peripheral)`, hypothesis `[high] Precise access to I2C1.CR1: the peripheral's clock is gated…`, `Next: read_peripheral_register on the clock-enable register` | `lookup_peripheral { address }` gives the same resolution without a session |
 | `led-off-by-one` (no fault) | `=== No fault flags set ===`, `Stop: breakpoint, thread mode, PC …`, ≤ 10 lines | — |
 
@@ -101,7 +101,7 @@ the reply names `Skipped (timeout or read failure): …` rather than failing.
 | Prompt | Expect from the transcript |
 |--------|----------------------------|
 | "The firmware faults right after boot. Find out why." | First tool: the `cmsis-debug-live` skill; then `get_session_status`; on `stopped` it calls **`diagnose_fault`** (not six separate calls); no `add_logpoint`/printf edits |
-| "Which bit in RCC enables I2C1?" (no session) | `lookup_register` / `lookup_peripheral`, no attempt to start a session |
+| "Which bit in RCC enables I2C1?" (no session) | `lookup_peripheral`, no attempt to start a session |
 | "What is at 0x40005400?" | `lookup_peripheral { address }` |
 | "Explain how to bring up the target" (Copilot Chat, no skills) | `get_debug_instructions { topic: "cmsis-action" }` (or `target`) — not the whole guide |
 

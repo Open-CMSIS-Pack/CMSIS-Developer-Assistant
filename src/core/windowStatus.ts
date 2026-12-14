@@ -129,6 +129,7 @@ const REASON_TEXT: Readonly<Record<ResolutionReason, string>> = {
     'active-session': 'the only debug session',
     'only-window': 'the only window',
     'router-window': 'the router\'s own window, for a call any window can run',
+    'source-id': 'the window a symbol id came from',
 };
 
 /** Tools whose names do not follow from their op name. */
@@ -138,7 +139,6 @@ const IRREGULAR_TOOL_NAMES: ReadonlyMap<string, string> = new Map([
     ['handleRestart', 'restart_debugging'],
     ['handleGetVariables', 'get_variables_values'],
     ['handleCmsisCommand', 'cmsis_action'],
-    ['handleOpenInUi', 'serial_open_monitor'],
 ]);
 
 /**

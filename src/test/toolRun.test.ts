@@ -16,7 +16,7 @@
 
 import * as assert from 'assert';
 import { PackDocsLog } from '../core/packDocs/host';
-import { ToolError } from '../core/toolResult';
+import { Refusal, ToolError } from '../core/toolResult';
 import { runTool, toolTimeoutMs } from '../core/toolRun';
 
 suite('toolRun', () => {
@@ -44,8 +44,23 @@ suite('toolRun', () => {
         await assert.rejects(runTool('x', 2, {}, log, options, async () => { throw new Error('boom'); }),
             (failure: unknown) => failure instanceof ToolError && failure.code === 'INTERNAL' && failure.message === 'boom');
         assert.ok(lines.some(l => /^E \[x #2\] failed after \d+ ms boom$/.test(l)), lines.join('\n'));
+        assert.ok(!lines.some(l => l.includes('finished after the timeout')), lines.join('\n'));
         const typed = new ToolError('INVALID_ARGUMENT', 'no such page', 'Pass a page the document has.');
         await assert.rejects(runTool('x', 4, {}, log, options, async () => { throw typed; }), (failure: unknown) => failure === typed);
+    });
+
+    test('a Refusal is traced at info, out of the error log; any other ToolError stays an error', async () => {
+        const refusal = new Refusal('INVALID_ARGUMENT', 'The knowledge index has no "x"', 'Take the id from a knowledge_search result.');
+        await assert.rejects(runTool('x', 5, {}, log, options, async () => { throw refusal; }), (failure: unknown) => failure === refusal);
+        assert.ok(lines.some(l => /^I \[x #5\] failed after \d+ ms: \[INVALID_ARGUMENT\] The knowledge index has no "x"$/.test(l)), lines.join('\n'));
+        assert.ok(!lines.some(l => l.startsWith('E [x #5]')), lines.join('\n'));
+        assert.ok(!lines.some(l => l.includes('finished after the timeout')), lines.join('\n'));
+        const broken = new ToolError('INVALID_ARGUMENT', 'The knowledge index /x.db does not exist', 'Set cmsis-developer-assistant.knowledge.indexPath to a knowledge.db.');
+        await assert.rejects(runTool('x', 6, {}, log, options, async () => { throw broken; }), (failure: unknown) => failure === broken);
+        assert.ok(lines.some(l => /^E \[x #6\] failed after \d+ ms The knowledge index \/x\.db does not exist$/.test(l)), lines.join('\n'));
+        const disabled = new ToolError('TOOL_DISABLED', 'No knowledge index is set');
+        await assert.rejects(runTool('x', 7, {}, log, options, async () => { throw disabled; }), (failure: unknown) => failure === disabled);
+        assert.ok(lines.some(l => /^E \[x #7\] failed after \d+ ms No knowledge index is set$/.test(l)), lines.join('\n'));
     });
 
     test('a result is traced with its size, and the deadline is passed to the body', async () => {

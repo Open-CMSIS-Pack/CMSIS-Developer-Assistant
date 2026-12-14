@@ -78,12 +78,12 @@ suite('Documentation consistency across the guide, the live procedure and the no
     });
 
     test('a fault is read with diagnose_fault first, in the overview, the faults topic and the live procedure', () => {
-        assert.ok(!/get_fault_info`? first/.test(GUIDE), 'the guide still puts get_fault_info first');
+        assert.ok(!/get_fault_info/.test(GUIDE), 'the guide still names get_fault_info, which diagnose_fault replaced');
         assert.ok(sliceTopic(GUIDE, 'overview').includes('`diagnose_fault` once stopped (topic `faults`)'),
             'the served overview names diagnose_fault for a fault');
         assert.ok(flat(sliceTopic(GUIDE, 'faults')).includes('`diagnose_fault` is the first pass'),
             'the faults topic makes diagnose_fault the first pass');
-        assert.ok(!/then `get_fault_info`/.test(EMBEDDED), 'the troubleshooting notes still send a fault to get_fault_info first');
+        assert.ok(!/get_fault_info/.test(EMBEDDED), 'the troubleshooting notes still name get_fault_info');
         assert.ok(EMBEDDED.includes('`diagnose_fault` — did the target crash?'), 'the first-line sweep uses diagnose_fault');
         assert.ok(flat(live).includes('`diagnose_fault` does the whole first pass in one call'), 'the live procedure names diagnose_fault first');
     });
@@ -139,11 +139,14 @@ suite('Documentation consistency across the guide, the live procedure and the no
         }
     });
 
-    test('serial subscription is capability-dependent in the guide and the live procedure, and no document says it taps the monitor', () => {
-        assert.ok(flat(sliceTopic(GUIDE, 'inspection')).includes('capability-dependent: API version 0 has none'),
-            'the guide says subscription depends on the monitor API');
-        assert.ok(flat(live).includes('capability-dependent: API version 0 has none'), 'the live procedure says the same');
-        assert.ok(!/\btaps\b/.test(GUIDE) && !/\btaps\b/.test(live), 'a source still says that subscription taps the monitor');
+    test('no tool reads the Serial Monitor\'s session, in the guide and the live procedure, and no document says one taps the monitor', () => {
+        assert.ok(flat(sliceTopic(GUIDE, 'inspection')).includes('no tool reads that session: its API passes on no data'),
+            'the guide says why the agent cannot read a port the Serial Monitor holds');
+        assert.ok(!/serial_(un)?subscribe_monitor|serial_open_monitor/.test(GUIDE), 'the guide still names a Serial Monitor tool that 2.10.0 removed');
+        // An index built before the tools were removed says that a subscription depends on the monitor's API; a later one names none of them.
+        assert.ok(flat(live).includes('capability-dependent: API version 0 has none') || !/serial_(un)?subscribe_monitor/.test(live),
+            'the live procedure neither explains the refused subscription nor has dropped the tool');
+        assert.ok(!/\btaps\b/.test(GUIDE) && !/\btaps\b/.test(live), 'a source still says that a tool taps the monitor');
     });
 
     test('the bootstrap procedure hands over by knowledge procedure, not by an installed skill', () => {

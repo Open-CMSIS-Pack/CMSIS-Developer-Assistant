@@ -20,7 +20,9 @@ import * as os from 'os';
 import * as path from 'path';
 import { CmsisJobTracker, JOB_RETENTION_MS, LABEL_FETCH_MS } from '../cmsisJobTracker';
 import { executionIn, Job, JobDiagnosis } from '../core/cmsisTasks';
-import { flashFailedHint, formatDuration, idleStatus, LONG_FLASH_MS, sessionTaskLine, stillRunning, stuckFlashTask } from '../handler/jobText';
+import { TerminalOutput } from '../core/runOutput';
+import { ToolError } from '../core/toolResult';
+import { flashFailedHint, formatDuration, idleStatus, jobResult, LONG_FLASH_MS, sessionTaskLine, stillRunning, stuckFlashTask } from '../handler/jobText';
 import { FakeExecution, FakeTasks, FixtureTask, loadTaskFixtures, ManualClock, workspaceTasks } from './cmsisTaskFixtures';
 
 /**
@@ -31,6 +33,10 @@ import { FakeExecution, FakeTasks, FixtureTask, loadTaskFixtures, ManualClock, w
  */
 
 const shell = (name: string): FixtureTask => ({ name, source: 'Workspace', definition: { type: 'shell' } });
+/** The FVP adapter's CMSIS Run: the model alone, which ends when the application stops it. */
+const FVP_RUN: FixtureTask = {
+    ...shell('CMSIS Run'), execution: { command: 'FVP_Corstone_SSE-300', args: ['-f', 'fvp_config.txt', '-a', 'out/Blinky.axf'] },
+};
 const BUILD: FixtureTask = { name: 'cbuild Blinky.csolution.yml --active MPS3', source: 'cmsis-csolution.build', definition: { type: 'cmsis-csolution.build' } };
 const SETUP: FixtureTask = { name: 'cbuild setup Blinky.csolution.yml', source: 'cmsis-csolution.build', definition: { type: 'cmsis-csolution.build', setup: true } };
 
@@ -109,6 +115,57 @@ suite('CmsisJobTracker', () => {
             const current = tracker.job(job.id) as Job;
             assert.strictEqual(current.state, 'armed');
             assert.deepStrictEqual(current.executions.map((execution) => [execution.kind, execution.role]), [['setup', undefined]]);
+        });
+
+        test('a setup is work in flight, no job\'s: a job held back behind it says so, and one that never went out says why (#138)', () => {
+            const { tasks, clock, tracker } = world();
+            const setup = tasks.start(tasks.execution(SETUP));
+            assert.deepStrictEqual(tracker.setupExecutions().map((execution) => execution.name), [SETUP.name]);
+            assert.strictEqual(tracker.openJobs().length, 0, 'the setup is no job');
+            const job = tracker.begin('build', 'MPS3');
+            tracker.holdBack(job.id, SETUP.name);
+            clock.advance(clock.now() + 5_000);
+            assert.deepStrictEqual(tracker.heldJobs().map((held) => held.id), [job.id]);
+            const waiting = stillRunning(tracker.job(job.id) as Job, { tag: ' on MPS3', now: clock.now() });
+            assert.strictEqual(waiting.text, 'CMSIS \'build\' on MPS3 waits for CMSIS Solution\'s task \'cbuild setup Blinky.csolution.yml\' to end (waiting 5 s); '
+                + 'the build starts then (job b-1). This is not a failure. Call cmsis_action {action:\'status\'} to wait for the result — do not start another build.');
+            assert.strictEqual((waiting.data?.job as Record<string, unknown>).waitsFor, SETUP.name);
+
+            tracker.settle(job.id, 'not-started', '\'cbuild setup Blinky.csolution.yml\' was still running after 10 min, so the build did not go out.');
+            assert.throws(() => jobResult(tracker.job(job.id) as Job, { tag: ' on MPS3', now: clock.now() }), (caught: ToolError) => {
+                assert.strictEqual(caught.message, 'CMSIS \'build\' on MPS3 was not started (job b-1): it waited for CMSIS Solution\'s task '
+                    + '\'cbuild setup Blinky.csolution.yml\' to end. \'cbuild setup Blinky.csolution.yml\' was still running after 10 min, so the build did not go out.');
+                return true;
+            });
+            assert.match(idleStatus(tracker.recent(), tracker.liveExecutions(), clock.now()),
+                /^No cmsis_action job is open in this window, but CMSIS Solution's own setup is in flight \(below\)\. Last results: build on MPS3 ❌ not started [\d.]+ s ago \(job b-1\)\.\nCMSIS tasks running: 'cbuild setup Blinky\.csolution\.yml' for 5 s \(CMSIS Solution's setup: a build waits for it\)\.$/);
+
+            const released = tracker.begin('build', 'MPS3');
+            tracker.holdBack(released.id, SETUP.name);
+            tracker.release(released.id);
+            assert.strictEqual(tracker.job(released.id)?.heldBy, undefined);
+            tasks.finish(setup, 0);
+            assert.deepStrictEqual(tracker.setupExecutions(), []);
+        });
+
+        test('a build of the CMSIS view that takes a held job\'s place is not the call\'s own to stop; the build the command returned is', () => {
+            const { tasks, tracker } = world();
+            const setup = tasks.start(tasks.execution(SETUP));
+            const job = tracker.begin('build', 'MPS3');
+            tracker.holdBack(job.id, SETUP.name);
+            // The user clicks Build in the CMSIS view: CMSIS Solution ends its setup, and the held build never goes out.
+            tasks.finish(setup, 0);
+            tracker.release(job.id);
+            const users = tasks.start(tasks.execution(BUILD));
+            assert.strictEqual(executionIn(tracker.job(job.id) as Job, 'main')?.name, BUILD.name, 'the job takes it as its result');
+            assert.deepStrictEqual(tracker.ownBuildExecutions(), [], 'but it is the user\'s, not the call\'s');
+            tasks.finish(users, 0);
+
+            const issued = tracker.begin('build', 'MPS3');
+            const returned = tasks.execution(BUILD);
+            tracker.identify(issued.id, returned);
+            tasks.start(returned);
+            assert.deepStrictEqual(tracker.ownBuildExecutions(), [returned]);
         });
 
         test('the build the command returns is bound even when its start was not seen', () => {
@@ -192,6 +249,41 @@ suite('CmsisJobTracker', () => {
             assert.strictEqual(tracker.job(job.id)?.state, 'running-ok');
         });
 
+        test('a CMSIS Run that ends with exit 0 inside the grace: the FVP model completed its run (#134), a GDB server failed to stay up (#73)', () => {
+            const { tasks, tracker } = world();
+            const model = tracker.begin('run', 'SSE-300');
+            const fvp = tasks.start(tasks.execution(FVP_RUN));
+            assert.strictEqual(tracker.liveExecutions()[0].runKind, 'model');
+            tasks.finish(fvp, 0);
+            assert.strictEqual(tracker.job(model.id)?.state, 'ok');
+            assert.strictEqual(tracker.liveExecutions().length, 0, 'the model is gone: nothing holds the probe');
+            const server = tracker.begin('run', 'F401');
+            const pyocd = tasks.start(tasks.execution({ ...shell('CMSIS Run'), execution: { command: 'pyocd', args: ['gdbserver', '--persist', '--reset-run'] } }));
+            assert.strictEqual(tracker.liveExecutions()[0].runKind, 'gdbServer');
+            tasks.finish(pyocd, 0);
+            assert.strictEqual(tracker.job(server.id)?.state, 'failed');
+            const managed = tracker.begin('load_and_run', 'F401');
+            tasks.finish(tasks.start(tasks.execution(shell('CMSIS Load'))), 0);
+            const managedRun = tasks.start(tasks.execution({
+                name: 'CMSIS Run', source: 'Workspace', definition: { type: 'cmsis-csolution.pyocd', command: 'pyocd', args: ['gdbserver', '--persist'] },
+            }));
+            tasks.finish(managedRun, 0);
+            assert.strictEqual(tracker.job(managed.id)?.state, 'failed', 'CMSIS Solution 1.72.1\'s managed pyOCD: its definition names the gdbserver');
+        });
+
+        test('a custom launcher of a GDB server whose command line names none, exiting 0 at once, is no completed run: the job ended, and nothing runs (#134 review)', () => {
+            const { tasks, tracker } = world();
+            const job = tracker.begin('run', 'F401');
+            const launcher = tasks.start(tasks.execution({ ...shell('CMSIS Run'), execution: { command: '/w/.vscode/start-debug-server.sh', args: ['--port', '3333'] } }));
+            assert.strictEqual(tracker.liveExecutions()[0].runKind, undefined, 'its command line names neither a model nor a GDB server');
+            tasks.finish(launcher, 0);
+            assert.strictEqual(tracker.job(job.id)?.state, 'ended');
+            assert.deepStrictEqual(tracker.liveExecutions(), [], 'no GDB server and no model runs now');
+            assert.deepStrictEqual(tracker.probeOwners(), []);
+            assert.strictEqual(tracker.inFlight('run'), undefined, 'settled: a repeated run starts afresh');
+            assert.strictEqual(sessionTaskLine(tracker.recent(), tracker.liveExecutions(), 1_000), 'CMSIS tasks: last run ⚠️ ended by itself, exit 0, nothing running 0.0 s ago');
+        });
+
         test(`the latest settled job of each action stays until a newer one settles; older ones are kept ${JOB_RETENTION_MS / 60_000} min; open ones are never dropped`, () => {
             const { tasks, clock, tracker } = world();
             const first = tracker.begin('erase', 'MPS3');
@@ -267,6 +359,53 @@ suite('CmsisJobTracker', () => {
             const passed = await tracker.waitFor(passing.id, clock.now() + 60_000);
             assert.deepStrictEqual([passed?.state, passed?.diagnosis?.check], ['ok', 'rebuilt']);
             assert.deepStrictEqual(diagnosed, [`${failing.id}:failed:failed`, `${passing.id}:ok:rebuilt`]);
+        });
+
+        test('a waiter whose wake-up never comes finds the settled job on its own look, long before its deadline (#139)', async () => {
+            const { tasks, clock, tracker, log } = world();
+            /** Drop every waiter's wake-up, as a missed settle event would. */
+            const loseWakeUps = (): void => (tracker as unknown as { waiters: Map<string, unknown> }).waiters.clear();
+            const job = tracker.begin('build', 'MPS3');
+            tracker.issued(job.id);
+            const build = tasks.start(tasks.execution(BUILD));
+            const waiting = tracker.waitFor(job.id, clock.now() + 600_000);
+            // An expired waiter keeps nothing back: the job goes on, and its result stays for status.
+            const short = tracker.waitFor(job.id, clock.now() + 30_000);
+            clock.advance(clock.now() + 30_000);
+            assert.strictEqual((await short)?.state, 'started', 'the short wait ran out with the build still going');
+            loseWakeUps();
+            // A build of more than 120 s.
+            clock.advance(clock.now() + 95_000);
+            tasks.finish(build, 0);
+            assert.strictEqual(tracker.job(job.id)?.state, 'ok');
+            const settledAt = clock.now();
+            clock.advance(settledAt + 5_000);
+            const outcome = await waiting;
+            assert.deepStrictEqual([outcome?.id, outcome?.state], [job.id, 'ok']);
+            assert.ok(log.some((line) => line.includes(`job ${job.id} was found settled by its waiter's look`)), log.join('\n'));
+            assert.strictEqual(clock.pendingTimers(), 0, 'the deadline and the look were cancelled');
+            const status = await tracker.waitFor(job.id, clock.now() + 60_000);
+            assert.deepStrictEqual([status?.id, status?.state], [outcome?.id, outcome?.state], 'status gives the same outcome and job id');
+        });
+
+        test('a follow-up that ends without waking the waiter is found by the look as well (#139)', async () => {
+            const { tasks, clock, tracker } = world();
+            let finish: (diagnosis: JobDiagnosis) => void = () => undefined;
+            tracker.onDidFinishJob((job) => tracker.completeWith(job.id, new Promise<JobDiagnosis>((resolve) => {
+                finish = resolve;
+            })));
+            const job = tracker.begin('build', 'MPS3');
+            const waiting = tracker.waitFor(job.id, clock.now() + 600_000);
+            tasks.finish(tasks.start(tasks.execution(BUILD)), 0);
+            assert.ok(tracker.isCompleting(job.id));
+            (tracker as unknown as { waiters: Map<string, unknown> }).waiters.clear();
+            finish({ state: 'done', check: 'rebuilt', source: 'none', errors: [], warnings: [], errorCount: 0, warningCount: 0, text: '' });
+            await Promise.resolve();
+            await Promise.resolve();
+            assert.ok(!tracker.isCompleting(job.id));
+            clock.advance(clock.now() + 10_000);
+            const outcome = await waiting;
+            assert.deepStrictEqual([outcome?.state, outcome?.diagnosis?.check], ['ok', 'rebuilt']);
         });
 
         test('discard forgets an open job and wakes its waiters', async () => {
@@ -507,6 +646,55 @@ suite('CmsisJobTracker', () => {
             assert.strictEqual(idleStatus(tracker.recent(), tracker.liveExecutions(), clock.now()),
                 `No CMSIS job in flight in this window. Last results: build on MPS3 ❌ exit 2 5 s ago (job ${job.id}, '${BUILD.name}').\n`
                 + 'CMSIS tasks running: \'CMSIS Run\' for 5 s (holds the probe). cmsis_action {action:\'stop_run\'} ends them.');
+        });
+
+        test('status after a completed run: its mark, and the output of its Run when this window captured it (#134)', () => {
+            const { tasks, clock, tracker } = world();
+            const job = tracker.begin('load_and_run', 'SSE-300');
+            tasks.finish(tasks.start(tasks.execution(shell('CMSIS Load'))), 0);
+            const run = tasks.start(tasks.execution(FVP_RUN));
+            clock.advance(clock.now() + 1_900);
+            tasks.finish(run, 0);
+            clock.advance(clock.now() + 4_000);
+            const settled = tracker.job(job.id) ?? job;
+            const ran = executionIn(settled, 'run');
+            assert.ok(ran);
+            const output = new TerminalOutput();
+            output.append('Test_result: PASS\r\n\x04\r\n');
+            output.finish();
+            assert.strictEqual(idleStatus(tracker.recent(), tracker.liveExecutions(), clock.now(), (execution) => (execution.key === ran.key ? output : undefined)),
+                `No CMSIS job in flight in this window. Last results: load_and_run on SSE-300 ✅ ended by itself, exit 0 4 s ago (job ${job.id}, 'CMSIS Run').\n`
+                + 'No CMSIS task is running in this window.\n'
+                + 'Output of \'CMSIS Run\' (2 lines):\nTest_result: PASS\n');
+            assert.strictEqual(sessionTaskLine(tracker.recent(), tracker.liveExecutions(), clock.now()), 'CMSIS tasks: last load_and_run ✅ ended by itself, exit 0 4 s ago');
+            assert.strictEqual(idleStatus(tracker.recent(), tracker.liveExecutions(), clock.now()),
+                `No CMSIS job in flight in this window. Last results: load_and_run on SSE-300 ✅ ended by itself, exit 0 4 s ago (job ${job.id}, 'CMSIS Run').\n`
+                + 'No CMSIS task is running in this window.', 'without captured output, nothing more');
+        });
+
+        test('status after a run that counted as running: when its Run has ended since, how, and its output so far while it runs (#134)', () => {
+            const { tasks, clock, tracker } = world();
+            const job = tracker.begin('run', 'SSE-300');
+            const run = tasks.start(tasks.execution(FVP_RUN));
+            clock.advance(clock.now() + 2_000);
+            assert.strictEqual(tracker.job(job.id)?.state, 'running-ok');
+            const output = new TerminalOutput();
+            output.append('Booting\r\nTest 1: ok\r\n');
+            const of = (): TerminalOutput => output;
+            assert.strictEqual(idleStatus(tracker.recent(), tracker.liveExecutions(), clock.now(), of),
+                `No CMSIS job in flight in this window. Last results: run on SSE-300 ✅ 0.0 s ago (job ${job.id}, 'CMSIS Run').\n`
+                + 'CMSIS tasks running: \'CMSIS Run\' for 2 s (holds the probe). cmsis_action {action:\'stop_run\'} ends them.\n'
+                + 'Output of \'CMSIS Run\' so far (2 lines):\nBooting\nTest 1: ok');
+            clock.advance(clock.now() + 10_000);
+            output.append('Test_result: FAIL\r\n');
+            tasks.finish(run, 0);
+            output.finish();
+            clock.advance(clock.now() + 3_000);
+            assert.strictEqual(idleStatus(tracker.recent(), tracker.liveExecutions(), clock.now(), of),
+                `No CMSIS job in flight in this window. Last results: run on SSE-300 ✅ 13 s ago (job ${job.id}, 'CMSIS Run').\n`
+                + 'No CMSIS task is running in this window.\n'
+                + `'CMSIS Run' of run job ${job.id} ended 3 s ago after 12 s, with exit code 0.\n`
+                + 'Output of \'CMSIS Run\' (3 lines):\nBooting\nTest 1: ok\nTest_result: FAIL');
         });
     });
 });

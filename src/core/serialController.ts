@@ -106,7 +106,7 @@ export interface SerialStatus {
     lastRelease: SerialRelease | null;
 }
 
-/** The held port as the status bar, `serial_status` and `get_session_status` describe it. */
+/** The held port as the status bar, `serial_list_ports` and `get_session_status` describe it. */
 export interface SerialHold {
     path: string;
     baudRate: number;
@@ -165,7 +165,7 @@ const MAX_BUFFER_BYTES = 1 * 1024 * 1024;
 const HELD_ELSEWHERE = /Access denied|\bEBUSY\b|resource busy|Cannot lock port|Port is locked/i;
 /** The next step when another program holds the port; no Serial Monitor API passes on what it receives. */
 export const PORT_HELD_HINT = 'Another program holds it (the Serial Monitor, a terminal): ask the user to close the port there; '
-    + 'serial_open_monitor shows the Serial Monitor.';
+    + 'in the Serial Monitor that is Stop Monitoring.';
 const OPEN_FAILED_HINT = 'serial_list_ports lists the ports; if another program holds this one, ask the user to close it there.';
 const GONE_HINT = 'Reopen it with serial_open once the adapter is back; the bytes received before stay readable.';
 

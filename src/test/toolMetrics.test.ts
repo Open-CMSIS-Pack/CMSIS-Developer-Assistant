@@ -85,7 +85,7 @@ suite('Tool metrics', () => {
     test('formatTotals names the largest tools and says so when empty', () => {
         const m = new ToolMetrics();
         assert.strictEqual(m.formatTotals(), 'Tool stats (this session): no tool calls recorded yet.');
-        m.record(sample('get_frame_variables', { resultBytes: 18_000, ms: 1000 }));
+        m.record(sample('get_variables_values', { resultBytes: 18_000, ms: 1000 }));
         m.record(sample('get_call_stack', { resultBytes: 9_000, ms: 1000 }));
         m.record(sample('get_call_stack', { resultBytes: 300, ms: 1000, outcome: 'timeout' }));
         m.record(sample('step_over', { resultBytes: 100, ms: 100 }));
@@ -94,7 +94,7 @@ suite('Tool metrics', () => {
         assert.strictEqual(out.split('\n')[0],
             'Tool stats (this session): 5 calls · 34.6 kB returned · 3.2 s in tools · 1 timeout · 0 errors');
         assert.strictEqual(out.split('\n')[1],
-            '  largest: get_frame_variables 17.6 kB over 1 call · get_call_stack 9.1 kB over 2 calls · read_memory 7.8 kB over 1 call');
+            '  largest: get_variables_values 17.6 kB over 1 call · get_call_stack 9.1 kB over 2 calls · read_memory 7.8 kB over 1 call');
     });
 
     test('formatBytes picks the unit', () => {

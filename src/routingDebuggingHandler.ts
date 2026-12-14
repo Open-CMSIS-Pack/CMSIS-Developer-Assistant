@@ -63,9 +63,12 @@
  * own window: a pack is installed for the machine, not for a window.
  * `create_solution` is routed by its path too, first to a window that has
  * exactly that folder open: CMSIS Solution opens the folder it created in
- * the window that created it. `cmsis_query` asks the catalog, which every
- * window can answer, so a tie runs it in the router's own window, and so
- * does `serial_list_ports`: the ports belong to the machine.
+ * the window that created it. `cmsis_query` of the catalog (boards,
+ * devices, examples, debuggers, all or installed packs) is answered alike by
+ * every window, so a tie runs it in the router's own window, and so does
+ * `serial_list_ports`: the ports belong to the machine. The packs a context
+ * uses or misses, the toolchains and the environment are one window's: a
+ * tie refuses them like any call.
  * `get_session_status` never fails for want of a target: a tie is answered
  * with the windows, each debugging one with its own state line.
  *
@@ -90,11 +93,14 @@ import {
     WINDOW_ARGUMENT,
     forwardTimeoutMs,
     isKnowledgeOp,
+    isSourceOp,
     targetHintOf,
 } from './core/opTable';
 import { liesInside, samePath } from './core/bootstrapState';
 import { ProblemNotices, SESSION_STATUS_OP } from './core/problemFeed';
 import type { JournalCounters } from './core/problemJournal';
+import { textField } from './core/solutionApi';
+import { isSymbolId } from './core/sourceBrowse/symbolId';
 import {
     JsonObject,
     ToolError,
@@ -150,9 +156,12 @@ const OPEN_SOLUTION = 'open_solution';
 const INSTALL_PACK = 'install_pack';
 /** `cmsis_action create_solution`, routed by its `path` as well; nothing to follow. */
 const CREATE_SOLUTION = 'create_solution';
-/** The op of `cmsis_query`, which any window can answer. */
+/** The op of `cmsis_query`, whose catalog any window can answer (`describesWindow`). */
 const QUERY_OP = 'handleCmsisQuery';
-/** The op of `serial_list_ports`: the ports belong to the machine, so any window can list them. */
+/**
+ * The op of `serial_list_ports`: the ports belong to the machine, so any window can list them. The state of the owned
+ * port at the end of the list is that of the window that answers: the session's target, or on a tie the router's own.
+ */
 const LIST_PORTS_OP = 'handleListPorts';
 /** The ops that name a source file but act on a window's debug session: a pin can win over their path. */
 const BREAKPOINT_OPS: ReadonlySet<string> = new Set(['handleAddBreakpoint', 'handleAddLogpoint', 'handleRemoveBreakpoint']);
@@ -160,6 +169,8 @@ const BREAKPOINT_OPS: ReadonlySet<string> = new Set(['handleAddBreakpoint', 'han
 const TIE_STATUS_BUDGET_MS = 5_000;
 /** The knowledge op whose reply says which window's project context the search used. */
 const KNOWLEDGE_SEARCH_OP = 'handleKnowledgeSearch';
+/** `source_get`, whose `symbol` can be an id: a place in the project of the window that wrote it. */
+const SOURCE_GET_OP = 'handleSourceGet';
 /** How long, and how often, the router looks for the window `open_solution` opened. */
 const OPENED_WINDOW_WAIT_MS = 30_000;
 const OPENED_WINDOW_POLL_MS = 500;
@@ -196,6 +207,8 @@ interface Resolved {
     reason: ResolutionReason;
     /** One line the answer gets about the choice, if any. */
     note?: string;
+    /** Taken on a tie by `resolveAnyWindow`: no rung chose the window. */
+    tie?: true;
 }
 
 /** What a window answered: its outcome, a failure included, and its journal counters when it sent them. */
@@ -220,6 +233,19 @@ class ChannelFailure extends Error {
 /** The answer with one more line at the end of its text. */
 function withLine(answer: ToolText, line: string): ToolText {
     return isToolReply(answer) ? { ...answer, text: `${answer.text}\n${line}` } : `${textOf(answer)}\n${line}`;
+}
+
+/**
+ * A `cmsis_query` of the catalog that a tie sent to some window: the reply
+ * says which, in its text and as `windowPid`, since installed packs and
+ * settings such as the web catalog can differ per window. The line says
+ * only what held when the query was sent: another call of the session may
+ * choose a window before the answer comes back.
+ */
+function withQueryWindow(result: ToolText, entry: WindowRegistration): ToolText {
+    const answered = withLine(result, `Answered by window ${windowLabel(entry)}: no window was chosen for this query, `
+        + 'and installed packs and settings can differ per window.');
+    return isToolReply(answered) ? { ...answered, data: { ...answered.data, windowPid: entry.pid } } : answered;
 }
 
 /** How a window is named in the watchdog's texts: pid, and the workspace name when it has one. */
@@ -335,6 +361,21 @@ function installsPack(op: string, args: unknown): boolean {
     return op === CMSIS_OP && typeof args === 'object' && args !== null && (args as { action?: unknown }).action === INSTALL_PACK;
 }
 
+/**
+ * Whether a `cmsis_query` describes one window rather than the catalog: the
+ * toolchains and environment of the window, or the packs a context of its
+ * loaded solution uses or misses. Without a context the window refuses
+ * `used` and `missing` alike, so those stay with the catalog.
+ */
+function describesWindow(op: string, args: unknown): boolean {
+    if (op !== QUERY_OP || typeof args !== 'object' || args === null) {
+        return false;
+    }
+    const { what, scope, context } = args as { what?: unknown; scope?: unknown; context?: unknown };
+    return what === 'toolchains' || what === 'environment'
+        || (what === 'packs' && (scope === 'used' || scope === 'missing') && textField(context) !== undefined);
+}
+
 /** Whether a window has exactly `folders` open, in any order; a window without folders matches none. */
 function hasFolders(entry: WindowRegistration, folders: readonly string[]): boolean {
     const own = foldersOf(entry);
@@ -380,6 +421,8 @@ export class RoutingDebuggingHandler implements IDebuggingHandler {
     private pinnedFolders: readonly string[] = [];
     /** Said once, on the next answer: the pin moved to the reloaded window. */
     private pinNote: string | undefined;
+    /** The window that answered this session's last source call, with its folders to find it again after a reload. */
+    private sourceWindow: { pid: number; folders: readonly string[] } | undefined;
     /** `setAt` of the default target this session last saw; a new one drops `target`. */
     private defaultSetAt: number | undefined;
     /** What this session has seen of each window's problem journal (#48), by pid. */
@@ -478,7 +521,7 @@ export class RoutingDebuggingHandler implements IDebuggingHandler {
     /**
      * The MCP session `sessionId`, which this handler served, ended (#49):
      * tell every window it forwarded to, all at once, so each releases the
-     * serial port and the Serial Monitor subscription the session held there.
+     * serial port the session held there.
      * Nobody waits for more than 2 s; a window that is gone, silent, or of a
      * version without the op ("not a known operation") is passed by. Never
      * rejects.
@@ -541,6 +584,8 @@ export class RoutingDebuggingHandler implements IDebuggingHandler {
         let resolved: Resolved;
         if (routed !== undefined) {
             resolved = routed.action === CREATE_SOLUTION ? this.resolveForCreate(routed.path, hint) : this.resolveForOpen(routed.path, hint);
+        } else if (describesWindow(op, given)) {
+            resolved = this.resolveForWindowQuery(hint);
         } else if (op === QUERY_OP || op === LIST_PORTS_OP || installsPack(op, given)) {
             resolved = this.resolveAnyWindow(hint);
         } else if (isKnowledgeOp(op)) {
@@ -553,6 +598,8 @@ export class RoutingDebuggingHandler implements IDebuggingHandler {
             resolved = target;
         } else if (BREAKPOINT_OPS.has(op) && hint?.source === 'path' && this.pinnedPid !== undefined) {
             resolved = this.resolveForBreakpoint(hint);
+        } else if (op === SOURCE_GET_OP && hint === undefined && isSymbolId((given as { symbol?: unknown }).symbol)) {
+            resolved = this.resolveForSymbolId() ?? this.resolveTarget(hint);
         } else {
             resolved = this.resolveTarget(hint);
         }
@@ -579,9 +626,16 @@ export class RoutingDebuggingHandler implements IDebuggingHandler {
         if (noticed instanceof ToolError) {
             throw noticed;
         }
+        if (isSourceOp(op)) {
+            // The ids of this answer are places in this window's project: a later source_get with one comes back here.
+            this.sourceWindow = { pid: entry.pid, folders: foldersOf(entry) };
+        }
         const answered = this.withPinNote(resolved.note === undefined ? noticed : withLine(noticed, resolved.note));
         if (op === KNOWLEDGE_SEARCH_OP) {
             return withKnowledgeWindow(answered, entry, reason, this.registry.list().length);
+        }
+        if (op === QUERY_OP && resolved.tie === true) {
+            return withQueryWindow(answered, entry);
         }
         return routed?.action === OPEN_SOLUTION ? this.followOpened(answered) : answered;
     }
@@ -594,6 +648,38 @@ export class RoutingDebuggingHandler implements IDebuggingHandler {
         }
         this.pinNote = undefined;
         return withLine(answer, note);
+    }
+
+    /**
+     * The window of a `source_get` whose symbol is an id. An id is a place,
+     * `name@path:line:column` with the path relative to the solution folder of
+     * the window that wrote it, so it names no window: sent to the session's
+     * window it would be read in another project. It goes to the window that
+     * answered this session's last source call, found again by its pid, or
+     * after a reload as the one window with its folders. The session's target
+     * stays where it is, and the answer says when that is another window.
+     * Undefined when no source call was answered yet or that window is gone:
+     * the call then follows the session.
+     */
+    private resolveForSymbolId(): Resolved | undefined {
+        const last = this.sourceWindow;
+        if (last === undefined) {
+            return undefined;
+        }
+        const known = this.registry.findByPid(last.pid);
+        const successors = known === undefined ? this.registry.list().filter((w) => hasFolders(w, last.folders)) : [];
+        const entry = known ?? (successors.length === 1 ? successors[0] : undefined);
+        if (entry === undefined) {
+            this.sourceWindow = undefined;
+            return undefined;
+        }
+        const pinned = this.pinnedPid === undefined ? undefined : this.registry.findByPid(this.pinnedPid) ?? this.followPin();
+        const usual = this.pinnedPid === undefined ? this.target?.pid : pinned?.pid;
+        if (usual === undefined || usual === entry.pid) {
+            return { entry, reason: 'source-id' };
+        }
+        return { entry, reason: 'source-id', note: `Ran in ${windowLabel(entry)}, the window that answered this session's last source call: `
+            + 'an id is a place in that window\'s project.' };
     }
 
     /**
@@ -638,6 +724,32 @@ export class RoutingDebuggingHandler implements IDebuggingHandler {
                 throw failure;
             }
             return { entry: own, reason: 'router-window' };
+        }
+    }
+
+    /**
+     * The window of a `cmsis_query` that describes one window
+     * (`describesWindow`): the ladder's. A tie is refused from one look at
+     * the registry: a window that closed while the ladder ran leaves the
+     * other as the only one, which answers, as `resolveAnyWindow` let it;
+     * otherwise the refusal lists those windows with ways to choose that
+     * program no board.
+     */
+    private resolveForWindowQuery(hint: TargetHint | undefined): Resolved {
+        try {
+            return this.resolveTarget(hint);
+        } catch (failure) {
+            if (!(failure instanceof ToolError) || failure.code !== 'AMBIGUOUS_WINDOW' || hint !== undefined) {
+                throw failure;
+            }
+            const windows = this.registry.list();
+            if (windows.length === 0) {
+                throw failure;
+            }
+            if (windows.length === 1) {
+                return { entry: windows[0], reason: 'only-window' };
+            }
+            throw this.unroutable(undefined, this.registry.readDefaultTarget(), windows, true);
         }
     }
 
@@ -728,9 +840,10 @@ export class RoutingDebuggingHandler implements IDebuggingHandler {
 
     /**
      * For a call any window can run (`open_solution` of a folder no window
-     * has open, `install_pack`, `cmsis_query`, `serial_list_ports`): this
+     * has open, `install_pack`, `cmsis_query` of the catalog, `serial_list_ports`): this
      * session's target as for any call, and on a tie the router's own
-     * window, or the first listed, without making it the session's target.
+     * window, or the first listed, without making it the session's target,
+     * marked as `tie`.
      */
     private resolveAnyWindow(hint: TargetHint | undefined): Resolved {
         try {
@@ -743,7 +856,7 @@ export class RoutingDebuggingHandler implements IDebuggingHandler {
             if (any === undefined) {
                 throw failure;
             }
-            return { entry: any, reason: 'only-window' };
+            return { entry: any, reason: 'only-window', tie: true };
         }
     }
 
@@ -927,15 +1040,20 @@ export class RoutingDebuggingHandler implements IDebuggingHandler {
      * no window at all, or a tie, which lists every registered window as a
      * candidate and names a default target whose window is not open. A file
      * outside every workspace is named first: the tie is why it found no
-     * window either.
+     * window either. `windows`: a look the caller already took; `readOnly`:
+     * a call that only reads, whose ways to choose program no board.
      */
-    private unroutable(hint: string | undefined, chosenDefault: DefaultTarget | undefined): ToolError {
-        const windows = this.registry.list();
+    private unroutable(
+        hint: string | undefined,
+        chosenDefault: DefaultTarget | undefined,
+        windows: WindowRegistration[] = this.registry.list(),
+        readOnly = false,
+    ): ToolError {
         if (windows.length === 0) {
             return new ToolError('WINDOW_UNREACHABLE', NO_WINDOW_ERROR, NO_WINDOW_HINT);
         }
         const listing = bulletList(windows);
-        const tie = this.tieOf(windows, chosenDefault);
+        const tie = this.tieOf(windows, chosenDefault, readOnly);
         const outside = hint === undefined ? '' : `No open VS Code window has "${hint}" inside its workspace, and `;
         const why = outside === '' ? tie.why : `${tie.why.charAt(0).toLowerCase()}${tie.why.slice(1)}`;
         return new ToolError('AMBIGUOUS_WINDOW', `${outside}${why}, so there is no unambiguous target for this call.`,
@@ -945,9 +1063,10 @@ export class RoutingDebuggingHandler implements IDebuggingHandler {
     /**
      * What makes the registered windows a tie, for `AMBIGUOUS_WINDOW` and for
      * the status of a session without a target: why, a default target whose
-     * window is not open, and the ways to choose.
+     * window is not open, and the ways to choose (for a `readOnly` call,
+     * none that programs a board).
      */
-    private tieOf(windows: WindowRegistration[], chosenDefault: DefaultTarget | undefined): {
+    private tieOf(windows: WindowRegistration[], chosenDefault: DefaultTarget | undefined, readOnly = false): {
         why: string; closedDefault: string; ways: string; defaultPid: number | undefined;
     } {
         const preferred = chosenDefault === undefined ? undefined : this.registry.findDefaultTarget(chosenDefault, windows);
@@ -961,7 +1080,9 @@ export class RoutingDebuggingHandler implements IDebuggingHandler {
         }
         return {
             why: `${windows.length} VS Code windows are registered and none has an active debug session`, closedDefault,
-            ways: `Start a session in one with cmsis_action load_and_debug and window set to its pid, pin one with select_debug_window, ${ASK_THE_USER}`,
+            ways: readOnly
+                ? `Pin one with select_debug_window, choose one without programming it with cmsis_action {action:'status', window:'<pid>'}, ${ASK_THE_USER}`
+                : `Start a session in one with cmsis_action load_and_debug and window set to its pid, pin one with select_debug_window, ${ASK_THE_USER}`,
             defaultPid: preferred?.pid,
         };
     }

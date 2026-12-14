@@ -21,7 +21,7 @@ the target and stops the session during its sequence.
    This does not cancel work still running in the extension.
 5. **Pause + diagnose on overshoot** — when a hard timeout fires, the driver
    pauses, calls `get_session_status`, `check_target_connection` and
-   `get_fault_info`, prints the diagnostic, and either continues or aborts
+   `diagnose_fault`, prints the diagnostic, and either continues or aborts
    (configurable).
 
 ## Setup
@@ -85,7 +85,7 @@ longer waits for CMSIS actions, flash and documentation indexing; see the
   c) **On overshoot, pause and check status** — never silently keep waiting.
      The probe might be wedged, the target might have hit a fault, or the
      session might have ended. Always run `get_session_status` /
-     `check_target_connection` / `get_fault_info` before deciding what to
+     `check_target_connection` / `diagnose_fault` before deciding what to
      do next.
 
 A harness timeout is not proof that the target failed or the operation was

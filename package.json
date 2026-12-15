@@ -436,6 +436,8 @@
     "eval:scenario": "tsx scripts/eval-scenario.ts",
     "bench:search": "tsx scripts/search-benchmark.ts",
     "bundle": "node esbuild.js",
+    "download-security-policy": "node scripts/download-security-policy.mjs",
+    "prepackage": "npm run download-security-policy",
     "package": "npm run build && tsx scripts/package.ts",
     "knowledge:fetch": "tsx scripts/knowledge-index.ts fetch",
     "knowledge:check": "tsx scripts/knowledge-index.ts check",

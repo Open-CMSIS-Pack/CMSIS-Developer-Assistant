@@ -66,3 +66,6 @@ __pycache__/
 
 # The core knowledge index: built by the knowledge-base repository, pinned by resources/knowledge/core.lock.json, fetched by `npm run knowledge:fetch`.
 resources/knowledge/*.db
+
+# Organization security policy downloaded before packaging
+/SECURITY.md

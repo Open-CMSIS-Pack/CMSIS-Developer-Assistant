@@ -177,7 +177,7 @@ privacy terms.
   agent registration, and troubleshooting.
 - See [CHANGELOG.md](CHANGELOG.md) for release notes.
 - Report security vulnerabilities as described in
-  [SECURITY.md](SECURITY.md).
+  [SECURITY.md](https://github.com/Open-CMSIS-Pack/.github/blob/main/SECURITY.md).
 
 ## Commands
 

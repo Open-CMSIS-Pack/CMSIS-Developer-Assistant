@@ -679,7 +679,7 @@ Contributions are welcome. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to 
 
 ## Security
 
-See [SECURITY.md](../SECURITY.md) for reporting guidance. Do not report security vulnerabilities through public GitHub issues.
+See [SECURITY.md](https://github.com/Open-CMSIS-Pack/.github/blob/main/SECURITY.md) for reporting guidance. Do not report security vulnerabilities through public GitHub issues.
 
 ## License
 

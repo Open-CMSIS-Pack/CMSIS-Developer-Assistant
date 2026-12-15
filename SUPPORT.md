@@ -13,4 +13,4 @@ section, or open an issue in the
 [CMSIS Developer Assistant issue tracker](https://github.com/Open-CMSIS-Pack/CMSIS-Developer-Assistant/issues).
 
 For security vulnerabilities, do **not** open a public issue — follow
-[SECURITY.md](SECURITY.md) instead.
+[SECURITY.md](https://github.com/Open-CMSIS-Pack/.github/blob/main/SECURITY.md) instead.
